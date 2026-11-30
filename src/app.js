@@ -1,0 +1,367 @@
+import { FrameRing } from './core/ring.js';
+import { createPacer } from './core/pacing.js';
+import { DEFAULTS, PRESETS, QUALITY_SIDE, loadSettings, saveSettings, clampDelay, effectiveMirror } from './core/settings.js';
+import { createReview } from './core/review.js';
+import { createLifecycle } from './core/lifecycle.js';
+import { t, setLang, detectLang } from './i18n/index.js';
+import { openCamera, closeCamera, startCapture } from './capture.js';
+import { createDisplay } from './display.js';
+import { keepAwake } from './wake.js';
+import { createRestarter } from './core/restarter.js';
+import { isStalled } from './core/stall.js';
+import { framesBytes } from './core/memory.js';
+import { createAnalytics, loadScriptTag } from './analytics.js';
+import analyticsConfig from './config.js';
+
+const $ = (id) => document.getElementById(id);
+const analytics = createAnalytics({ config: analyticsConfig, loadScript: loadScriptTag, win: window });
+analytics.start();
+const MEM_CAP = 150e6;
+const REVIEW_MS = 60000;
+const LOCK_HOLD_MS = 2000;
+const SHEET_IDLE_MS = 8000;
+
+const storage = (() => { try { return window.localStorage; } catch (_) { return null; } })();
+let settings = loadSettings(storage);
+const ring = new FrameRing({ keepMs: 65000 });
+const pacer = createPacer({ minIntervalMs: 33 });
+const disp = createDisplay($('view'));
+
+let cam = null, cap = null, running = false, started = false, startedAt = 0, reviewBytes = 0, stallCount = 0;
+let review = null, locked = false;
+let lagMs = null, wakeMode = 'none', sideCap = QUALITY_SIDE[settings.quality];
+let lastTick = performance.now();
+
+// ---------- 언어 ----------
+const qsLang = new URLSearchParams(location.search).get('lang');
+setLang(qsLang === 'ko' || qsLang === 'en' ? qsLang : detectLang(navigator));
+document.documentElement.lang = qsLang === 'en' || (!qsLang && detectLang(navigator) === 'en') ? 'en' : 'ko';
+function applyI18n() {
+  document.title = t('appName');
+  document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll('[data-i18n-aria]').forEach((el) => { el.setAttribute('aria-label', t(el.dataset.i18nAria)); el.title = t(el.dataset.i18nAria); });
+}
+applyI18n();
+
+// ---------- 토스트 ----------
+let toastTimer = null;
+function toast(msg, ms = 4000) {
+  const el = $('toast');
+  el.textContent = msg; el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+}
+
+// ---------- 설정 저장 ----------
+function update(patch) {
+  settings = { ...settings, ...patch };
+  saveSettings(storage, settings);
+  renderSettings();
+}
+
+// ---------- 카메라 ----------
+async function openEngine() {
+  stopEngine();
+  ring.clear(); pacer.reset(); disp.reset();
+  cam = await openCamera({ facing: settings.facing });
+  cam.track.addEventListener('ended', () => { if (started && document.visibilityState === 'visible') restartAfterStall(); });
+  cap = startCapture({ video: cam.video, ring, pacer, maxSide: Math.min(sideCap, QUALITY_SIDE[settings.quality]), quality: 0.7 });
+  running = true;
+  startedAt = performance.now();
+  wakeMode = await keepAwake();
+  if (wakeMode === 'none') toast(t('wakeFail'), 6000);
+}
+const restarter = createRestarter(openEngine);
+const startEngine = () => restarter.request();
+
+function restartAfterStall() {
+  if (restarter.busy) return;
+  stallCount++;
+  toast(t('camStalled'));
+  startEngine().catch((e) => showCamError(e));
+}
+
+function showCamError(e) {
+  analytics.track('camera_error', { kind: (e && e.name) || 'unknown', at: 'restart' });
+  stopEngine();
+  disp.reset();
+  $('ready').hidden = true;
+  $('camErrTxt').textContent = cameraErrorText(e);
+  $('camErr').hidden = false;
+}
+$('camRetry').onclick = () => {
+  $('camErr').hidden = true;
+  startEngine().catch((e) => showCamError(e));
+};
+
+function stopEngine() {
+  running = false;
+  if (cap) { cap.stop(); cap = null; }
+  if (cam) { closeCamera(cam); cam = null; }
+}
+
+function cameraErrorText(e) {
+  return e && (e.name === 'NotAllowedError' || e.name === 'SecurityError') ? t('errDenied') : t('errCamera');
+}
+
+async function onStart() {
+  $('startErr').hidden = true;
+  $('startBtn').disabled = true;
+  try {
+    await startEngine();
+    started = true;
+    $('startScreen').hidden = true;
+    $('main').hidden = false;
+    analytics.track('camera_started', { delay_sec: settings.delaySec, quality: settings.quality, facing: settings.facing });
+  } catch (e) {
+    analytics.track('camera_error', { kind: (e && e.name) || 'unknown', at: 'start' });
+    $('startErr').textContent = cameraErrorText(e);
+    $('startErr').hidden = false;
+  }
+  $('startBtn').disabled = false;
+}
+
+// ---------- 그리기 루프 ----------
+function loop() {
+  const now = performance.now();
+  const dt = Math.min(200, now - lastTick);
+  lastTick = now;
+  const mirror = effectiveMirror(settings);
+  if (review) {
+    review.tick(dt);
+    disp.show(review.current(), { mirror });
+    renderReview();
+  } else if (running) {
+    const delayMs = settings.delaySec * 1000;
+    const frame = ring.frameAt(now - delayMs);
+    disp.show(frame, { mirror });
+    lagMs = frame ? now - frame.t : null;
+    const fill = ring.fillRatio(now, delayMs);
+    const ready = !frame;
+    $('ready').hidden = !ready;
+    if (ready) {
+      $('readyFill').style.width = `${Math.round(fill * 100)}%`;
+      $('readyTxt').textContent = t('ready', { a: Math.min(settings.delaySec, Math.floor((fill * delayMs) / 1000)), b: settings.delaySec });
+    }
+    checkMemory();
+    if (isStalled({ running, newestT: ring.newestT, startedAt, now }) && !restarter.busy) restartAfterStall();
+  }
+  if (review && running) checkMemory();
+  if (settings.diag && running) {
+    const st = pacer.stats(now);
+    $('diag').textContent = `${st.fps.toFixed(1)} fps · skip ${st.skippedBusy} · enc ${st.encodeMs.toFixed(1)}ms\n` +
+      `lag ${lagMs === null ? '–' : Math.round(lagMs)}ms · ${(ring.bytes / 1e6).toFixed(1)}MB · ${ring.length}f\n` +
+      `${cap ? cap.mode : ''} ${cap ? cap.size.w + 'x' + cap.size.h : ''} · wake ${wakeMode} · stall ${stallCount}`;
+  }
+  requestAnimationFrame(loop);
+}
+
+function checkMemory() {
+  if (ring.bytes + reviewBytes <= MEM_CAP || !cap) return;
+  const side = Math.max(cap.size.w, cap.size.h);
+  if (side > QUALITY_SIDE.normal) {
+    sideCap = QUALITY_SIDE.normal; // 이번 실행에서만 낮춤(저장된 설정은 그대로)
+    cap.setMaxSide(sideCap);
+  } else {
+    sideCap = Math.max(360, Math.round(cap.size.w > cap.size.h ? cap.size.w * 0.75 : cap.size.h * 0.75));
+    cap.setMaxSide(sideCap);
+  }
+  ring.prune(performance.now() + 10000); // 오래된 10초를 비워 다시 넘치지 않게
+  toast(t('memLow'));
+  analytics.track('memory_lowered', { side: sideCap });
+}
+
+// ---------- 층(시트·되돌려보기): 뒤로 가기 = 한 단계 닫기 ----------
+const layers = [];
+function openLayer(name, closeFn) {
+  layers.push({ name, closeFn });
+  try { history.pushState({ fm: name }, ''); } catch (_) {}
+}
+function closeTop(fromPop) {
+  const top = layers.pop();
+  if (!top) return;
+  top.closeFn();
+  if (!fromPop) { try { history.back(); } catch (_) {} ignorePop++; }
+}
+let ignorePop = 0;
+window.addEventListener('popstate', () => {
+  if (ignorePop > 0) { ignorePop--; return; }
+  if (locked) { try { history.pushState({ fm: 'lock' }, ''); } catch (_) {} return; }
+  closeTop(true);
+});
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !locked) closeTop(false); });
+
+// ---------- 딜레이 시트 ----------
+let sheetIdle = null;
+function bumpIdle() {
+  clearTimeout(sheetIdle);
+  sheetIdle = setTimeout(() => { if (layers.length && layers[layers.length - 1].name === 'delay') closeTop(false); }, SHEET_IDLE_MS);
+}
+function showSheet(id, name) {
+  if (layers.some((l) => l.name === name)) return;
+  $('sheetBack').hidden = false; $(id).hidden = false;
+  openLayer(name, () => { $(id).hidden = true; $('sheetBack').hidden = true; clearTimeout(sheetIdle); });
+  if (name === 'delay') bumpIdle();
+}
+function setDelay(n) { update({ delaySec: clampDelay(n) }); if (layers.length) bumpIdle(); }
+
+const presetBox = $('presets');
+for (const p of PRESETS) {
+  const b = document.createElement('button');
+  b.className = 'btn'; b.dataset.preset = String(p); b.textContent = t('delayUnit', { n: p });
+  b.onclick = () => setDelay(p);
+  presetBox.appendChild(b);
+}
+$('dMinus').onclick = () => setDelay(settings.delaySec - 1);
+$('dPlus').onclick = () => setDelay(settings.delaySec + 1);
+$('delayBtn').onclick = () => showSheet('delaySheet', 'delay');
+$('setBtn').onclick = () => showSheet('setSheet', 'settings');
+$('sheetBack').onclick = () => closeTop(false);
+document.querySelectorAll('.closeSheet').forEach((b) => { b.onclick = () => closeTop(false); });
+
+// ---------- 설정 시트 ----------
+$('sFacing').onclick = async () => {
+  update({ facing: settings.facing === 'user' ? 'environment' : 'user' });
+  try { await startEngine(); } catch (e) { showCamError(e); }
+};
+$('sMirror').onclick = () => update({ mirror: !effectiveMirror(settings) });
+$('sQuality').onclick = () => {
+  update({ quality: settings.quality === 'high' ? 'normal' : 'high' });
+  sideCap = QUALITY_SIDE.high;
+  if (cap) cap.setMaxSide(QUALITY_SIDE[settings.quality]);
+};
+$('sDiag').onclick = () => update({ diag: !settings.diag });
+$('sFull').onclick = async () => {
+  const el = document.documentElement;
+  const req = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (document.fullscreenElement || document.webkitFullscreenElement) {
+    (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  } else if (req) {
+    try { await req.call(el); } catch (_) { toast(t('addToHome')); }
+  } else {
+    toast(t('addToHome'), 6000);
+  }
+};
+
+function renderSettings() {
+  $('delayNum').textContent = String(settings.delaySec);
+  $('dVal').textContent = t('delayUnit', { n: settings.delaySec });
+  presetBox.querySelectorAll('button').forEach((b) => b.classList.toggle('on', Number(b.dataset.preset) === settings.delaySec));
+  $('sFacing').textContent = settings.facing === 'user' ? t('cameraFront') : t('cameraBack');
+  const m = effectiveMirror(settings);
+  $('sMirror').textContent = m ? t('on') : t('off');
+  $('sMirror').classList.toggle('on', m);
+  $('sQuality').textContent = settings.quality === 'high' ? t('qualityHigh') : t('qualityNormal');
+  $('sDiag').textContent = settings.diag ? t('on') : t('off');
+  $('sDiag').classList.toggle('on', settings.diag);
+  $('diag').hidden = !settings.diag;
+}
+renderSettings();
+
+// ---------- 되돌려보기 ----------
+function enterReview() {
+  const now = performance.now();
+  const frames = ring.snapshot(now - REVIEW_MS, now);
+  if (!frames.length) return;
+  review = createReview(frames, { pressT: now, delayMs: settings.delaySec * 1000 });
+  reviewBytes = framesBytes(frames);
+  review.setRate(settings.rate);
+  analytics.track('review_opened', { delay_sec: settings.delaySec, frames: frames.length });
+  disp.reset();
+  $('main').hidden = true; $('review').hidden = false;
+  openLayer('review', () => { review = null; reviewBytes = 0; disp.reset(); $('review').hidden = true; $('main').hidden = false; });
+  renderReview(true);
+}
+let lastRev = '';
+function renderReview(force) {
+  if (!review) return;
+  const key = `${review.index}|${review.playing}|${review.rate}`;
+  if (!force && key === lastRev) return;
+  lastRev = key;
+  $('revOffset').textContent = t('rewindOffset', { n: Math.abs(review.offsetSec()).toFixed(1) });
+  $('revPlay').textContent = review.playing ? '⏸' : '▶';
+  $('revPlay').setAttribute('aria-label', review.playing ? t('pause') : t('play'));
+  if (!seeking) $('revSeek').value = String(Math.round(review.ratio() * 1000));
+  $('revRates').querySelectorAll('button').forEach((b) => b.classList.toggle('on', Number(b.dataset.rate) === review.rate));
+}
+let seeking = false;
+$('rewindBtn').onclick = enterReview;
+$('revClose').onclick = () => closeTop(false);
+$('revBack').onclick = () => { review && review.step(-1); };
+$('revFwd').onclick = () => { review && review.step(1); };
+$('revPlay').onclick = () => { review && review.toggle(); };
+$('revRates').querySelectorAll('button').forEach((b) => {
+  b.onclick = () => { if (!review) return; const r = Number(b.dataset.rate); review.setRate(r); update({ rate: r }); };
+});
+const seek = $('revSeek');
+seek.addEventListener('input', () => { seeking = true; if (review) { if (review.playing) review.toggle(); review.seekRatio(Number(seek.value) / 1000); } });
+seek.addEventListener('change', () => { seeking = false; });
+
+// ---------- 잠금 ----------
+let holdTimer = null, holdStart = 0, holdRaf = 0;
+const ringEl = $('lockRing'), ringCircle = ringEl.querySelector('circle');
+function setLocked(v) {
+  if (v === locked) return;
+  if (v) { try { history.pushState({ fm: 'lock' }, ''); } catch (_) {} }
+  else { ignorePop++; try { history.back(); } catch (_) { ignorePop--; } }
+  locked = v;
+  $('lockLayer').hidden = !v;
+  $('main').classList.toggle('locked', v);
+  document.querySelectorAll('#main .btn, #main .delay').forEach((b) => { b.style.visibility = v ? 'hidden' : ''; });
+}
+function holdCancel() {
+  clearTimeout(holdTimer); cancelAnimationFrame(holdRaf);
+  ringEl.hidden = true; ringCircle.style.strokeDashoffset = '100';
+}
+function holdAnim() {
+  const p = Math.min(1, (performance.now() - holdStart) / LOCK_HOLD_MS);
+  ringCircle.style.strokeDashoffset = String(100 - p * 100);
+  if (p < 1) holdRaf = requestAnimationFrame(holdAnim);
+}
+const lockLayer = $('lockLayer');
+lockLayer.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  holdCancel();
+  holdStart = performance.now();
+  ringEl.hidden = false;
+  holdRaf = requestAnimationFrame(holdAnim);
+  holdTimer = setTimeout(() => { holdCancel(); setLocked(false); }, LOCK_HOLD_MS);
+});
+['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => lockLayer.addEventListener(ev, holdCancel));
+lockLayer.addEventListener('contextmenu', (e) => e.preventDefault());
+$('lockBtn').onclick = () => setLocked(true);
+
+// ---------- 앱 전환 ----------
+const lifecycle = createLifecycle({
+  ring,
+  onRestart: () => {
+    if (review) closeTop(false);
+    startEngine().catch((e) => showCamError(e));
+  },
+});
+document.addEventListener('visibilitychange', () => {
+  if (!started) return; // 시작 전에는 무시
+  const hidden = document.visibilityState === 'hidden';
+  if (hidden) stopEngine();
+  lifecycle.handleVisibility(hidden);
+});
+
+// ---------- 시작 ----------
+const supported = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && typeof createImageBitmap === 'function';
+if (!supported) {
+  $('startBtn').hidden = true;
+  $('startErr').textContent = t('errUnsupported');
+  $('startErr').hidden = false;
+} else {
+  $('startBtn').onclick = onStart;
+}
+requestAnimationFrame(loop);
+
+window.__fm = {
+  get lagMs() { return lagMs; },
+  get settings() { return settings; },
+  get review() { return review; },
+  get locked() { return locked; },
+  ring,
+  DEFAULTS,
+};

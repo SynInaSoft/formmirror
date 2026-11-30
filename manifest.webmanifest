@@ -1,0 +1,14 @@
+{
+  "name": "폼 미러",
+  "short_name": "폼 미러",
+  "description": "몇 초 늦게 보여 주는 자세 교정 거울",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

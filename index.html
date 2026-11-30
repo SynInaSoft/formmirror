@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>폼 미러</title>
+<link rel="stylesheet" href="app.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon.svg">
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<section id="startScreen" class="center">
+  <h1 data-i18n="appName">폼 미러</h1>
+  <p data-i18n="startHint"></p>
+  <button id="startBtn" class="big primary" data-i18n="start"></button>
+  <p id="startErr" class="err" hidden></p>
+</section>
+
+<section id="main" hidden>
+  <button id="delayBtn" class="delay" aria-haspopup="dialog"><span id="delayNum">5</span></button>
+  <div id="ready" class="ready" hidden><div class="bar"><i id="readyFill"></i></div><span id="readyTxt"></span></div>
+  <pre id="diag" class="diag" hidden></pre>
+  <div class="bottom">
+    <button id="rewindBtn" class="btn"><span aria-hidden="true">⏪</span> <span data-i18n="rewind"></span></button>
+    <span class="spacer"></span>
+    <button id="lockBtn" class="btn icon" data-i18n-aria="lock">🔒</button>
+    <button id="setBtn" class="btn icon" data-i18n-aria="settings">⚙</button>
+  </div>
+</section>
+
+<section id="review" hidden>
+  <div class="top">
+    <strong data-i18n="rewind"></strong> <span id="revOffset" class="num"></span>
+    <span class="spacer"></span>
+    <button id="revClose" class="btn icon" data-i18n-aria="close">✕</button>
+  </div>
+  <div class="revctl">
+    <div class="row">
+      <button id="revBack" class="btn" data-i18n-aria="stepBack">◀1</button>
+      <button id="revPlay" class="btn wide" data-i18n-aria="play">▶</button>
+      <button id="revFwd" class="btn" data-i18n-aria="stepFwd">1▶</button>
+      <span class="spacer"></span>
+      <div class="seg" id="revRates" role="group" data-i18n-aria="speed">
+        <button class="btn" data-rate="0.25">0.25</button><button class="btn" data-rate="0.5">0.5</button><button class="btn" data-rate="1">1x</button>
+      </div>
+    </div>
+    <input id="revSeek" type="range" min="0" max="1000" value="0">
+  </div>
+</section>
+
+<div id="sheetBack" class="sheetback" hidden></div>
+<section id="delaySheet" class="sheet" role="dialog" hidden>
+  <h2 data-i18n="delayTitle"></h2>
+  <div id="presets" class="grid"></div>
+  <div class="row stepper">
+    <button id="dMinus" class="btn big" data-i18n-aria="minus1">−</button>
+    <span id="dVal" class="num big"></span>
+    <button id="dPlus" class="btn big" data-i18n-aria="plus1">+</button>
+  </div>
+  <button class="btn closeSheet" data-i18n="close"></button>
+</section>
+<section id="setSheet" class="sheet" role="dialog" hidden>
+  <h2 data-i18n="settings"></h2>
+  <div class="setrow"><span data-i18n="camera"></span><button id="sFacing" class="btn"></button></div>
+  <div class="setrow"><span data-i18n="mirror"></span><button id="sMirror" class="btn"></button></div>
+  <div class="setrow"><span data-i18n="quality"></span><button id="sQuality" class="btn"></button></div>
+  <div class="setrow"><span data-i18n="diag"></span><button id="sDiag" class="btn"></button></div>
+  <div class="setrow"><span></span><button id="sFull" class="btn" data-i18n="fullscreen"></button></div>
+  <button class="btn closeSheet" data-i18n="close"></button>
+</section>
+
+<div id="lockLayer" class="locklayer" hidden>
+  <svg id="lockRing" viewBox="0 0 100 100" hidden><circle cx="50" cy="50" r="44" pathLength="100"/></svg>
+  <span class="lockhint"><span data-i18n="locked"></span> · <span data-i18n="unlockHint"></span></span>
+</div>
+<div id="camErr" class="ready" hidden><p id="camErrTxt"></p><button id="camRetry" class="btn primary" data-i18n="retry"></button></div>
+<div id="toast" class="toast" hidden></div>
+<script type="module" src="src/app.js"></script>
+<script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});</script>
+</body>
+</html>

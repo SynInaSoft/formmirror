@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- 임시 아이콘 -->
+  <rect width="512" height="512" rx="96" fill="#0b0f14"/>
+  <rect x="96" y="96" width="320" height="320" rx="40" fill="none" stroke="#2f7cf6" stroke-width="28"/>
+  <circle cx="256" cy="256" r="92" fill="none" stroke="#f5f7fa" stroke-width="24"/>
+  <path d="M256 196v64l44 26" fill="none" stroke="#3ecf6e" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

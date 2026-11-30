@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>폼 미러 30fps 시험</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b0d10; --fg:#f2f4f7; --mute:#9aa3ad; --ok:#3ecf6e; --bad:#ff5c5c; --line:#2a3038; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:17px/1.45 system-ui,-apple-system,sans-serif; padding:16px; }
+  h1 { font-size:22px; margin:0 0 8px; }
+  p { color:var(--mute); margin:4px 0 12px; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; margin:12px 0; }
+  button { min-height:56px; padding:0 18px; font-size:17px; border-radius:12px; border:1px solid var(--line); background:#1a1f26; color:var(--fg); }
+  button.primary { background:#2563eb; border-color:#2563eb; }
+  button:disabled { opacity:.45; }
+  #live { font-size:28px; font-variant-numeric:tabular-nums; margin:8px 0; }
+  table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+  th, td { border-bottom:1px solid var(--line); padding:8px 6px; text-align:left; font-size:15px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  canvas { width:100%; max-width:480px; background:#000; border-radius:8px; display:block; margin-top:8px; }
+  textarea { width:100%; height:140px; background:#111; color:var(--fg); border:1px solid var(--line); border-radius:8px; font:13px ui-monospace,monospace; }
+  .scroll { overflow-x:auto; }
+</style>
+</head>
+<body>
+<h1>폼 미러 30fps 시험</h1>
+<p>카메라를 체육관처럼 움직임 있는 장면에 두고 시작하세요. 시험 중에는 화면을 켜 둡니다.</p>
+<div class="row">
+  <button id="bStart" class="primary">카메라 켜고 빠른 시험(약 2분)</button>
+  <button id="bSoak" disabled>10분 오래 돌리기</button>
+  <button id="bCopy" disabled>결과 복사</button>
+</div>
+<div id="live">대기 중</div>
+<canvas id="view"></canvas>
+<div class="scroll"><table id="tbl">
+  <thead><tr><th>방식</th><th>평균 fps</th><th>건너뜀</th><th>처리 ms</th><th>MB/분</th><th>판정</th></tr></thead>
+  <tbody></tbody>
+</table></div>
+<p>합격: 평균 28fps 이상, 건너뜀 5% 이하. 10분 시험은 마지막 1분 27fps 이상.</p>
+<textarea id="out" readonly></textarea>
+<script type="module" src="src/bench.js"></script>
+</body>
+</html>
