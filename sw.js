@@ -1,5 +1,5 @@
 // 앱 파일을 기기에 저장해 두고 인터넷 없이도 열리게 한다. 파일을 바꾸면 VERSION을 올린다.
-const VERSION = 'fm-v4';
+const VERSION = 'fm-v5';
 const FILES = [
   './', './index.html', './app.css', './manifest.webmanifest', './icons/icon.svg',
   './src/app.js', './src/analytics.js', './src/config.js', './src/wake.js', './src/capture.js', './src/display.js',
