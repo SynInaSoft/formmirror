@@ -1,24 +1,13 @@
 // 카메라 열기 + JPEG 캡처 루프 (브라우저 전용)
 
 export async function openCamera({ facing = 'environment' } = {}) {
-  const base = { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } };
-  // 1) 최소 30fps를 요구해 어두울 때 카메라가 노출을 늘리려 15fps로 내려가는 것을 막는다
-  // 2) 기기가 못 맞추면 30fps 희망만 3) 그래도 안 되면 아무 카메라
-  const tries = [
-    { ...base, frameRate: { ideal: 30, min: 30 } },
-    { ...base, frameRate: { ideal: 30 } },
-    true,
-  ];
-  let stream, minFps = false;
-  for (let i = 0; i < tries.length; i++) {
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: tries[i], audio: false });
-      minFps = i === 0;
-      break;
-    } catch (e) {
-      if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) throw e;
-      if (i === tries.length - 1) throw e;
-    }
+  const want = { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: want, audio: false });
+  } catch (e) {
+    if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) throw e;
+    stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
   }
   const video = document.createElement('video');
   video.muted = true;
@@ -32,7 +21,7 @@ export async function openCamera({ facing = 'environment' } = {}) {
   await video.play();
   if (!video.videoWidth) await new Promise((r) => video.addEventListener('loadedmetadata', r, { once: true }));
   const track = stream.getVideoTracks()[0];
-  return { video, stream, track, minFps, settings: track && track.getSettings ? track.getSettings() : {} };
+  return { video, stream, track, settings: track && track.getSettings ? track.getSettings() : {} };
 }
 
 export function closeCamera(cam) {
@@ -58,7 +47,7 @@ function toJpeg(canvas, quality) {
 }
 
 // 카메라 프레임마다 pacer에게 묻고, 쌓을 프레임은 축소→JPEG→ring에 넣는다.
-export function startCapture({ video, ring, pacer, maxSide = 640, quality = 0.7, onFrame, camMeter }) {
+export function startCapture({ video, ring, pacer, maxSide = 640, quality = 0.7, onFrame }) {
   let running = true;
   let busy = false;
   let side = maxSide;
@@ -79,10 +68,10 @@ export function startCapture({ video, ring, pacer, maxSide = 640, quality = 0.7,
     return true;
   }
 
-  function handle(paceT) {
+  function handle() {
     if (!running) return;
     const t = performance.now();
-    if (!pacer.shouldCapture(typeof paceT === 'number' ? paceT : t, busy)) return;
+    if (!pacer.shouldCapture(t, busy)) return;
     if (!ensureCanvas()) return;
     busy = true;
     ctx.drawImage(video, 0, 0, cw, ch);
@@ -99,7 +88,7 @@ export function startCapture({ video, ring, pacer, maxSide = 640, quality = 0.7,
 
   const hasRVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
   if (hasRVFC) {
-    const cb = (_now, md) => { if (camMeter && md) camMeter.frame(md.mediaTime, md.presentedFrames); handle(md && Number.isFinite(md.mediaTime) ? md.mediaTime * 1000 : undefined); if (running) video.requestVideoFrameCallback(cb); };
+    const cb = () => { handle(); if (running) video.requestVideoFrameCallback(cb); };
     video.requestVideoFrameCallback(cb);
   } else {
     timer = setInterval(handle, 33);

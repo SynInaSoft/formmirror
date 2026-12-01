@@ -12,10 +12,7 @@ export function createPacer({ minIntervalMs = 33 } = {}) {
   let encSum = 0, encN = 0;
 
   return {
-    // t는 카메라 프레임 시각(mediaTime ms)이 좋다. 화면 갱신 시각으로 재면 두 프레임이 이웃한 화면 박자(16.7ms)에
-    // 걸릴 때 정상 프레임을 버린다(12-01 PC 모의: 카메라 30장 중 24장만 쌓임). 카메라가 다시 켜져 시각이 되돌아가면 새로 센다.
     shouldCapture(t, busy) {
-      if (t < last) last = -Infinity;
       if (t - last < minIntervalMs - SLACK_MS) return false;
       if (busy) { skippedBusy++; return false; }
       last = t;
