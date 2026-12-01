@@ -32,6 +32,7 @@ let cam = null, cap = null, running = false, started = false, startedAt = 0, rev
 let review = null, locked = false;
 let lagMs = null, wakeMode = 'none', sideCap = QUALITY_SIDE[settings.quality];
 let lastTick = performance.now();
+let lastPerfAt = performance.now();
 
 // ---------- 언어 ----------
 const qsLang = new URLSearchParams(location.search).get('lang');
@@ -148,6 +149,12 @@ function loop() {
     if (isStalled({ running, newestT: ring.newestT, startedAt, now }) && !restarter.busy) restartAfterStall();
   }
   if (review && running) checkMemory();
+  if (running && now - lastPerfAt > 30000) {
+    // 실기기 속도 기록(영상 아님, 숫자만): fps가 떨어질 때 인코딩 탓인지 카메라 탓인지 가르기 위함
+    lastPerfAt = now;
+    const st = pacer.stats(now);
+    analytics.track('perf', { fps: Math.round(st.fps * 10) / 10, enc_ms: Math.round(st.encodeMs), skip: st.skippedBusy, mb: Math.round(ring.bytes / 1e6), frames: ring.length, side: cap ? Math.max(cap.size.w, cap.size.h) : 0, quality: settings.quality, review: !!review });
+  }
   if (settings.diag && running) {
     const st = pacer.stats(now);
     $('diag').textContent = `${st.fps.toFixed(1)} fps · skip ${st.skippedBusy} · enc ${st.encodeMs.toFixed(1)}ms\n` +
