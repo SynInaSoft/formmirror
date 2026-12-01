@@ -16,7 +16,7 @@ import analyticsConfig from './config.js';
 const $ = (id) => document.getElementById(id);
 const analytics = createAnalytics({ config: analyticsConfig, loadScript: loadScriptTag, win: window });
 analytics.start();
-const MEM_CAP = 150e6;
+const MEM_CAP = 300e6; // iPad 고화질 65초 ≈ 200MB(12-01 실측 한 장 약 100KB), 재원님 12-01 승인
 const REVIEW_MS = 60000;
 const LOCK_HOLD_MS = 2000;
 const SHEET_IDLE_MS = 8000;
