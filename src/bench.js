@@ -28,6 +28,7 @@ function renderOut() {
     `폼 미러 30fps 시험 ${new Date().toISOString()}`,
     `UA: ${navigator.userAgent}`,
     `카메라: ${s.width || '?'}x${s.height || '?'} @${s.frameRate || '?'}fps`,
+    `카메라 최대: ${(() => { try { const c = cam && cam.track && cam.track.getCapabilities ? cam.track.getCapabilities() : {}; return `${c.width ? c.width.max : '?'}x${c.height ? c.height.max : '?'} @${c.frameRate ? c.frameRate.max : '?'}fps`; } catch (_) { return '?'; } })()}`,
     ...results.map((r) => `${r.name}: fps ${fmt(r.fps)} / 건너뜀 ${fmt(r.skipPct)}% / 처리 ${fmt(r.encodeMs)}ms / ${fmt(r.mbPerMin)}MB/분 / ${r.pass ? '합격' : '불합격'}${r.note ? ' / ' + r.note : ''}`),
   ];
   $('out').value = lines.join('\n');
