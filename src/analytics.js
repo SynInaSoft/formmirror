@@ -30,7 +30,7 @@ export function createAnalytics({ config, loadScript, win }) {
             disable_surveys: true,
             persistence: 'localStorage',
           });
-          ph.register({ app: 'formmirror', platform: 'web' });
+          ph.register({ app: 'formmirror', platform: 'web', ...(cfg.release ? { ver: String(cfg.release).replace(/^formmirror@/, '') } : {}) });
         }
       } catch (_) { ph = null; }
     }
