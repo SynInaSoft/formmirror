@@ -1,10 +1,10 @@
 // 캡처 박자: 카메라 프레임마다 불려 "이번 프레임을 쌓을지" 정한다.
-// 30fps 카메라의 박자 흔들림(29~35ms)에 프레임을 놓치지 않도록 8ms 여유를 둔다.
-const SLACK_MS = 8;
+// 박자보다 20ms까지 이르게 온 프레임은 받는다(흔들림 여유). 평균은 due가 지킨다.
+const TOL_MS = 20;
 const WINDOW_MS = 2000;
 
 export function createPacer({ minIntervalMs = 33 } = {}) {
-  let last = -Infinity;
+  let due = null;
   let captured = 0;
   let skippedBusy = 0;
   let done = [];          // 최근 2초 완료 시각
@@ -12,12 +12,15 @@ export function createPacer({ minIntervalMs = 33 } = {}) {
   let encSum = 0, encN = 0;
 
   return {
-    // t는 시계가 바뀌거나(화면 시각 ↔ 카메라 시각) 카메라가 다시 켜지면 되돌아갈 수 있다. 그때는 새로 센다.
+    // 적립식 박자(12-01): "직전 장과 25ms 넘게 떨어졌나" 대신 목표 박자(due)를 따라간다.
+    // 한 박자 늦게 온 프레임 몫은 다음 프레임에서 채우고(최대 2박자 묶음), 카메라가 더 빨라도 평균 목표 fps를 넘지 않는다.
+    // iPad는 화면 시각밖에 없어 프레임이 화면 갱신(16.7ms)에 붙어 들어오는데, 예전 방식은 그 정상 프레임을 버렸다(모의 300 중 200).
+    // 시각이 되돌아가거나(시계 전환·카메라 재시작) 2박자 넘게 비면 새로 시작한다. 버리는 쪽으로 계속 막히는 경로는 없다.
     shouldCapture(t, busy) {
-      if (t < last) last = -Infinity;
-      if (t - last < minIntervalMs - SLACK_MS) return false;
+      if (due === null || t < due - minIntervalMs || t - due > 2 * minIntervalMs) due = t - minIntervalMs;
+      if (t < due + minIntervalMs - TOL_MS) return false;
       if (busy) { skippedBusy++; return false; }
-      last = t;
+      due = Math.max(due + minIntervalMs, t - minIntervalMs);
       captured++;
       return true;
     },
@@ -34,6 +37,6 @@ export function createPacer({ minIntervalMs = 33 } = {}) {
       const fps = done.length > 1 ? ((done.length - 1) * 1000) / (done[done.length - 1] - done[0]) : 0;
       return { captured, skippedBusy, fps, encodeMs: encN ? encSum / encN : 0, encRecentMs: recent.length ? rSum / recent.length : 0, encMaxMs: rMax };
     },
-    reset() { last = -Infinity; captured = 0; skippedBusy = 0; done = []; recent = []; encSum = 0; encN = 0; },
+    reset() { due = null; captured = 0; skippedBusy = 0; done = []; recent = []; encSum = 0; encN = 0; },
   };
 }
