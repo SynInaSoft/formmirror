@@ -8,6 +8,8 @@ import { openCamera, closeCamera, startCapture } from './capture.js';
 import { createDisplay } from './display.js';
 import { keepAwake } from './wake.js';
 import { createRestarter } from './core/restarter.js';
+import { createPaceClock } from './core/paceclock.js';
+const paceClock = createPaceClock();
 import { isStalled } from './core/stall.js';
 import { usedBytes, createMemoryGuard } from './core/memory.js';
 import { createAnalytics, loadScriptTag } from './analytics.js';
@@ -33,7 +35,7 @@ let review = null, locked = false;
 let lagMs = null, wakeMode = 'none', sideCap = QUALITY_SIDE[settings.quality];
 let lastTick = performance.now();
 let lastPerfAt = performance.now();
-let lastDraws = 0;
+let lastDraws = 0, lastCaptured = 0;
 // 30초 창 안의 끊김·메모리 변화 기록(속도 기록용)
 let win = { gapMax: 0, slow: 0, fpsMin: Infinity, mbMin: Infinity, mbMax: 0, sampleAt: 0 };
 let lastJankAt = 0;
@@ -69,10 +71,10 @@ function update(patch) {
 // ---------- 카메라 ----------
 async function openEngine() {
   stopEngine();
-  ring.clear(); pacer.reset(); disp.reset(); memGuard.reset();
+  ring.clear(); pacer.reset(); disp.reset(); memGuard.reset(); paceClock.reset();
   cam = await openCamera({ facing: settings.facing });
   cam.track.addEventListener('ended', () => { if (started && document.visibilityState === 'visible') restartAfterStall(); });
-  cap = startCapture({ video: cam.video, ring, pacer, maxSide: Math.min(sideCap, QUALITY_SIDE[settings.quality]), quality: 0.7 });
+  cap = startCapture({ video: cam.video, ring, pacer, maxSide: Math.min(sideCap, QUALITY_SIDE[settings.quality]), quality: 0.7, paceClock });
   running = true;
   startedAt = performance.now();
   wakeMode = await keepAwake();
@@ -182,8 +184,10 @@ function loop() {
     const st = pacer.stats(now);
     const drawsNow = disp.drawCount;
     const pr = ring.takeStats();
-    analytics.track('perf', { fps: Math.round(st.fps * 10) / 10, enc_ms: Math.round(st.encodeMs), enc_recent_ms: Math.round(st.encRecentMs), enc_max_ms: Math.round(st.encMaxMs), draw_ms: Math.round(disp.drawMs), draws: drawsNow - lastDraws, skip: st.skippedBusy, fps_min: win.fpsMin === Infinity ? 0 : Math.round(win.fpsMin * 10) / 10, gap_max: Math.round(win.gapMax), slow: win.slow, mb_min: win.mbMin === Infinity ? 0 : Math.round(win.mbMin), mb_max: Math.round(win.mbMax), prune_max: pr.maxDrop, prune_ms: Math.round(pr.maxMs * 10) / 10, pruned: pr.dropped, stalls: stallCount, mb: Math.round(ring.bytes / 1e6), frames: ring.length, side: cap ? Math.max(cap.size.w, cap.size.h) : 0, quality: settings.quality, review: !!review });
-    lastDraws = drawsNow;
+    const pc = paceClock.take();
+    const capNow = st.captured;
+    analytics.track('perf', { clock: pc.mode, cb_n: pc.calls, cb_kept: capNow - lastCaptured, cb_gap_max: Math.round(pc.gapMax), cb_fps_min: Math.round(pc.fpsMin * 10) / 10, fps: Math.round(st.fps * 10) / 10, enc_ms: Math.round(st.encodeMs), enc_recent_ms: Math.round(st.encRecentMs), enc_max_ms: Math.round(st.encMaxMs), draw_ms: Math.round(disp.drawMs), draws: drawsNow - lastDraws, skip: st.skippedBusy, fps_min: win.fpsMin === Infinity ? 0 : Math.round(win.fpsMin * 10) / 10, gap_max: Math.round(win.gapMax), slow: win.slow, mb_min: win.mbMin === Infinity ? 0 : Math.round(win.mbMin), mb_max: Math.round(win.mbMax), prune_max: pr.maxDrop, prune_ms: Math.round(pr.maxMs * 10) / 10, pruned: pr.dropped, stalls: stallCount, mb: Math.round(ring.bytes / 1e6), frames: ring.length, side: cap ? Math.max(cap.size.w, cap.size.h) : 0, quality: settings.quality, review: !!review });
+    lastDraws = drawsNow; lastCaptured = capNow;
     win = { gapMax: 0, slow: 0, fpsMin: Infinity, mbMin: Infinity, mbMax: 0, sampleAt: 0 };
   }
   if (settings.diag && running) {

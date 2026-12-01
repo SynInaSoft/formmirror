@@ -47,7 +47,7 @@ function toJpeg(canvas, quality) {
 }
 
 // 카메라 프레임마다 pacer에게 묻고, 쌓을 프레임은 축소→JPEG→ring에 넣는다.
-export function startCapture({ video, ring, pacer, maxSide = 640, quality = 0.7, onFrame }) {
+export function startCapture({ video, ring, pacer, maxSide = 640, quality = 0.7, onFrame, paceClock }) {
   let running = true;
   let busy = false;
   let side = maxSide;
@@ -68,10 +68,10 @@ export function startCapture({ video, ring, pacer, maxSide = 640, quality = 0.7,
     return true;
   }
 
-  function handle() {
+  function handle(paceT) {
     if (!running) return;
     const t = performance.now();
-    if (!pacer.shouldCapture(t, busy)) return;
+    if (!pacer.shouldCapture(typeof paceT === 'number' ? paceT : t, busy)) return;
     if (!ensureCanvas()) return;
     busy = true;
     ctx.drawImage(video, 0, 0, cw, ch);
@@ -88,7 +88,7 @@ export function startCapture({ video, ring, pacer, maxSide = 640, quality = 0.7,
 
   const hasRVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
   if (hasRVFC) {
-    const cb = () => { handle(); if (running) video.requestVideoFrameCallback(cb); };
+    const cb = (now, md) => { handle(paceClock ? paceClock.tick(typeof now === 'number' ? now : performance.now(), md && md.mediaTime) : undefined); if (running) video.requestVideoFrameCallback(cb); };
     video.requestVideoFrameCallback(cb);
   } else {
     timer = setInterval(handle, 33);

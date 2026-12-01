@@ -12,7 +12,9 @@ export function createPacer({ minIntervalMs = 33 } = {}) {
   let encSum = 0, encN = 0;
 
   return {
+    // t는 시계가 바뀌거나(화면 시각 ↔ 카메라 시각) 카메라가 다시 켜지면 되돌아갈 수 있다. 그때는 새로 센다.
     shouldCapture(t, busy) {
+      if (t < last) last = -Infinity;
       if (t - last < minIntervalMs - SLACK_MS) return false;
       if (busy) { skippedBusy++; return false; }
       last = t;
