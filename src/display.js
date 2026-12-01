@@ -4,6 +4,7 @@ export function createDisplay(canvas) {
   const ctx = canvas.getContext('2d');
   let shownT = null, shownMirror = null;
   let decoding = false, pending = null, gen = 0;
+  let drawMs = 0, drawN = 0; // 화면 그리기(해독+그리기) 평균 ms, 속도 기록용
 
   function clear() {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -14,6 +15,7 @@ export function createDisplay(canvas) {
   async function draw(frame, mirror) {
     const myGen = gen;
     decoding = true;
+    const t0 = performance.now();
     try {
       const bmp = await createImageBitmap(frame.blob);
       if (myGen === gen) {
@@ -23,6 +25,8 @@ export function createDisplay(canvas) {
         ctx.setTransform(mirror ? -1 : 1, 0, 0, 1, mirror ? bmp.width : 0, 0);
         ctx.drawImage(bmp, 0, 0);
         shownT = frame.t; shownMirror = mirror;
+        const ms = performance.now() - t0;
+        drawMs = drawN ? drawMs * 0.9 + ms * 0.1 : ms; drawN++;
       }
       if (bmp.close) bmp.close();
     } catch (_) {
@@ -48,6 +52,8 @@ export function createDisplay(canvas) {
   return {
     show,
     get shownT() { return shownT; },
+    get drawMs() { return drawMs; },
+    get drawCount() { return drawN; },
     reset() { gen++; pending = null; clear(); },
   };
 }

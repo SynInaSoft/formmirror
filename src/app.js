@@ -33,6 +33,7 @@ let review = null, locked = false;
 let lagMs = null, wakeMode = 'none', sideCap = QUALITY_SIDE[settings.quality];
 let lastTick = performance.now();
 let lastPerfAt = performance.now();
+let lastDraws = 0;
 
 // ---------- 언어 ----------
 const qsLang = new URLSearchParams(location.search).get('lang');
@@ -153,7 +154,9 @@ function loop() {
     // 실기기 속도 기록(영상 아님, 숫자만): fps가 떨어질 때 인코딩 탓인지 카메라 탓인지 가르기 위함
     lastPerfAt = now;
     const st = pacer.stats(now);
-    analytics.track('perf', { fps: Math.round(st.fps * 10) / 10, enc_ms: Math.round(st.encodeMs), skip: st.skippedBusy, mb: Math.round(ring.bytes / 1e6), frames: ring.length, side: cap ? Math.max(cap.size.w, cap.size.h) : 0, quality: settings.quality, review: !!review });
+    const drawsNow = disp.drawCount;
+    analytics.track('perf', { fps: Math.round(st.fps * 10) / 10, enc_ms: Math.round(st.encodeMs), draw_ms: Math.round(disp.drawMs), draws: drawsNow - lastDraws, skip: st.skippedBusy, mb: Math.round(ring.bytes / 1e6), frames: ring.length, side: cap ? Math.max(cap.size.w, cap.size.h) : 0, quality: settings.quality, review: !!review });
+    lastDraws = drawsNow;
   }
   if (settings.diag && running) {
     const st = pacer.stats(now);

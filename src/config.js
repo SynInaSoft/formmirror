@@ -4,5 +4,5 @@ export default {
   posthogKey: 'phc_mrgUospRfnXpvE4giNrjpwzwdHA8m5VkTGzCWSWxrbrS',
   posthogHost: 'https://us.i.posthog.com',
   sentryDsn: 'https://67ef6097924a7318a3727f811333bed8@o4512005007933440.ingest.us.sentry.io/4512523225202688',
-  release: 'formmirror@fm-v10',
+  release: 'formmirror@fm-v11',
 };
