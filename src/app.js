@@ -9,7 +9,7 @@ import { createDisplay } from './display.js';
 import { keepAwake } from './wake.js';
 import { createRestarter } from './core/restarter.js';
 import { isStalled } from './core/stall.js';
-import { framesBytes } from './core/memory.js';
+import { usedBytes, createMemoryGuard } from './core/memory.js';
 import { createAnalytics, loadScriptTag } from './analytics.js';
 import analyticsConfig from './config.js';
 
@@ -24,10 +24,11 @@ const SHEET_IDLE_MS = 8000;
 const storage = (() => { try { return window.localStorage; } catch (_) { return null; } })();
 let settings = loadSettings(storage);
 const ring = new FrameRing({ keepMs: 65000 });
+const memGuard = createMemoryGuard({ cap: MEM_CAP, cooldownMs: 65000 });
 const pacer = createPacer({ minIntervalMs: 33 });
 const disp = createDisplay($('view'));
 
-let cam = null, cap = null, running = false, started = false, startedAt = 0, reviewBytes = 0, stallCount = 0;
+let cam = null, cap = null, running = false, started = false, startedAt = 0, reviewFrames = null, stallCount = 0;
 let review = null, locked = false;
 let lagMs = null, wakeMode = 'none', sideCap = QUALITY_SIDE[settings.quality];
 let lastTick = performance.now();
@@ -62,7 +63,7 @@ function update(patch) {
 // ---------- 카메라 ----------
 async function openEngine() {
   stopEngine();
-  ring.clear(); pacer.reset(); disp.reset();
+  ring.clear(); pacer.reset(); disp.reset(); memGuard.reset();
   cam = await openCamera({ facing: settings.facing });
   cam.track.addEventListener('ended', () => { if (started && document.visibilityState === 'visible') restartAfterStall(); });
   cap = startCapture({ video: cam.video, ring, pacer, maxSide: Math.min(sideCap, QUALITY_SIDE[settings.quality]), quality: 0.7 });
@@ -157,7 +158,7 @@ function loop() {
 }
 
 function checkMemory() {
-  if (ring.bytes + reviewBytes <= MEM_CAP || !cap) return;
+  if (!cap || !memGuard.shouldLower(usedBytes(ring, review ? reviewFrames : null), performance.now())) return;
   const side = Math.max(cap.size.w, cap.size.h);
   if (side > QUALITY_SIDE.normal) {
     sideCap = QUALITY_SIDE.normal; // 이번 실행에서만 낮춤(저장된 설정은 그대로)
@@ -264,12 +265,12 @@ function enterReview() {
   const frames = ring.snapshot(now - REVIEW_MS, now);
   if (!frames.length) return;
   review = createReview(frames, { pressT: now, delayMs: settings.delaySec * 1000 });
-  reviewBytes = framesBytes(frames);
+  reviewFrames = frames;
   review.setRate(settings.rate);
   analytics.track('review_opened', { delay_sec: settings.delaySec, frames: frames.length });
   disp.reset();
   $('main').hidden = true; $('review').hidden = false;
-  openLayer('review', () => { review = null; reviewBytes = 0; disp.reset(); $('review').hidden = true; $('main').hidden = false; });
+  openLayer('review', () => { review = null; reviewFrames = null; disp.reset(); $('review').hidden = true; $('main').hidden = false; });
   renderReview(true);
 }
 let lastRev = '';
