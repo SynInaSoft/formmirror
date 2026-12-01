@@ -366,3 +366,19 @@ window.__fm = {
   ring,
   DEFAULTS,
 };
+
+// ---------- 새 버전 반영 ----------
+// 홈 화면 앱은 저장해 둔 옛 파일로 먼저 열린다. 새 서비스 워커가 자리를 잡으면
+// 카메라를 켜기 전이면 바로, 켠 뒤면 화면을 벗어날 때 다시 불러와 새 코드로 바꾼다.
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  let pendingReload = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return; // 첫 설치는 이미 최신 파일
+    if (!started) location.reload();
+    else pendingReload = true;
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (pendingReload && document.visibilityState === 'hidden') location.reload();
+  });
+}
