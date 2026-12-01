@@ -80,7 +80,7 @@ export function startCapture({ video, ring, pacer, maxSide = 640, quality = 0.7,
       const done = performance.now();
       if (running) {
         ring.push(t, blob);
-        ring.prune(t);
+        ring.prune(t, 4); // 한 장 넣을 때 최대 4장만 지움(몰아 지우기 방지)
         pacer.markDone(done, done - t);
       }
     }).catch(() => {}).finally(() => { busy = false; });

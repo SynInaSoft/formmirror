@@ -34,6 +34,10 @@ let lagMs = null, wakeMode = 'none', sideCap = QUALITY_SIDE[settings.quality];
 let lastTick = performance.now();
 let lastPerfAt = performance.now();
 let lastDraws = 0;
+// 30초 창 안의 끊김·메모리 변화 기록(속도 기록용)
+let win = { gapMax: 0, slow: 0, fpsMin: Infinity, mbMin: Infinity, mbMax: 0, sampleAt: 0 };
+let lastJankAt = 0;
+const mbHist = []; // 최근 3초 [시각, 링 MB]
 
 // ---------- 언어 ----------
 const qsLang = new URLSearchParams(location.search).get('lang');
@@ -150,17 +154,41 @@ function loop() {
     if (isStalled({ running, newestT: ring.newestT, startedAt, now }) && !restarter.busy) restartAfterStall();
   }
   if (review && running) checkMemory();
+  if (running) {
+    // 끊김 감지: 화면 갱신 간격이 길면(메인 스레드가 막힘) 그 순간 메모리 변화와 함께 기록
+    const gap = now - (loop.prevAt || now);
+    const mbNow = ring.bytes / 1e6;
+    mbHist.push([now, mbNow]);
+    while (mbHist.length && mbHist[0][0] < now - 3000) mbHist.shift();
+    if (gap > win.gapMax) win.gapMax = gap;
+    if (gap > 100) win.slow++;
+    if (mbNow < win.mbMin) win.mbMin = mbNow;
+    if (mbNow > win.mbMax) win.mbMax = mbNow;
+    if (now - win.sampleAt > 500) {
+      win.sampleAt = now;
+      const f = pacer.stats(now).fps;
+      if (now - startedAt > 5000 && f > 0 && f < win.fpsMin) win.fpsMin = f;
+    }
+    if (gap > 250 && now - lastJankAt > 10000 && now - startedAt > 5000) {
+      lastJankAt = now;
+      const mb3 = mbHist.length ? mbHist[0][1] : mbNow;
+      analytics.track('jank', { gap_ms: Math.round(gap), mb: Math.round(mbNow), mb_change_3s: Math.round((mbNow - mb3) * 10) / 10, stalls: stallCount, review: !!review });
+    }
+  }
+  loop.prevAt = now;
   if (running && now - lastPerfAt > 30000) {
     // 실기기 속도 기록(영상 아님, 숫자만): fps가 떨어질 때 인코딩 탓인지 카메라 탓인지 가르기 위함
     lastPerfAt = now;
     const st = pacer.stats(now);
     const drawsNow = disp.drawCount;
-    analytics.track('perf', { fps: Math.round(st.fps * 10) / 10, enc_ms: Math.round(st.encodeMs), draw_ms: Math.round(disp.drawMs), draws: drawsNow - lastDraws, skip: st.skippedBusy, mb: Math.round(ring.bytes / 1e6), frames: ring.length, side: cap ? Math.max(cap.size.w, cap.size.h) : 0, quality: settings.quality, review: !!review });
+    const pr = ring.takeStats();
+    analytics.track('perf', { fps: Math.round(st.fps * 10) / 10, enc_ms: Math.round(st.encodeMs), enc_recent_ms: Math.round(st.encRecentMs), enc_max_ms: Math.round(st.encMaxMs), draw_ms: Math.round(disp.drawMs), draws: drawsNow - lastDraws, skip: st.skippedBusy, fps_min: win.fpsMin === Infinity ? 0 : Math.round(win.fpsMin * 10) / 10, gap_max: Math.round(win.gapMax), slow: win.slow, mb_min: win.mbMin === Infinity ? 0 : Math.round(win.mbMin), mb_max: Math.round(win.mbMax), prune_max: pr.maxDrop, prune_ms: Math.round(pr.maxMs * 10) / 10, pruned: pr.dropped, stalls: stallCount, mb: Math.round(ring.bytes / 1e6), frames: ring.length, side: cap ? Math.max(cap.size.w, cap.size.h) : 0, quality: settings.quality, review: !!review });
     lastDraws = drawsNow;
+    win = { gapMax: 0, slow: 0, fpsMin: Infinity, mbMin: Infinity, mbMax: 0, sampleAt: 0 };
   }
   if (settings.diag && running) {
     const st = pacer.stats(now);
-    $('diag').textContent = `${st.fps.toFixed(1)} fps · skip ${st.skippedBusy} · enc ${st.encodeMs.toFixed(1)}ms\n` +
+    $('diag').textContent = `${st.fps.toFixed(1)} fps · skip ${st.skippedBusy} · enc ${st.encRecentMs.toFixed(1)}(max ${st.encMaxMs.toFixed(0)})ms\n` +
       `lag ${lagMs === null ? '–' : Math.round(lagMs)}ms · ${(ring.bytes / 1e6).toFixed(1)}MB · ${ring.length}f\n` +
       `${cap ? cap.mode : ''} ${cap ? cap.size.w + 'x' + cap.size.h : ''} · wake ${wakeMode} · stall ${stallCount}`;
   }
@@ -177,7 +205,7 @@ function checkMemory() {
     sideCap = Math.max(360, Math.round(cap.size.w > cap.size.h ? cap.size.w * 0.75 : cap.size.h * 0.75));
     cap.setMaxSide(sideCap);
   }
-  ring.prune(performance.now() + 10000); // 오래된 10초를 비워 다시 넘치지 않게
+  ring.trimBefore(performance.now() + 10000 - ring.keepMs); // 오래된 10초를 비움. 한꺼번에 말고 프레임마다 4장씩(끊김 방지)
   toast(t('memLow'));
   analytics.track('memory_lowered', { side: sideCap });
 }
