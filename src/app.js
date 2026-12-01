@@ -5,6 +5,8 @@ import { createReview } from './core/review.js';
 import { createLifecycle } from './core/lifecycle.js';
 import { t, setLang, detectLang } from './i18n/index.js';
 import { openCamera, closeCamera, startCapture } from './capture.js';
+import { createCamMeter } from './core/cammeter.js';
+const camMeter = createCamMeter();
 import { createDisplay } from './display.js';
 import { keepAwake } from './wake.js';
 import { createRestarter } from './core/restarter.js';
@@ -69,10 +71,10 @@ function update(patch) {
 // ---------- 카메라 ----------
 async function openEngine() {
   stopEngine();
-  ring.clear(); pacer.reset(); disp.reset(); memGuard.reset();
+  ring.clear(); pacer.reset(); disp.reset(); memGuard.reset(); camMeter.reset();
   cam = await openCamera({ facing: settings.facing });
   cam.track.addEventListener('ended', () => { if (started && document.visibilityState === 'visible') restartAfterStall(); });
-  cap = startCapture({ video: cam.video, ring, pacer, maxSide: Math.min(sideCap, QUALITY_SIDE[settings.quality]), quality: 0.7 });
+  cap = startCapture({ video: cam.video, ring, pacer, maxSide: Math.min(sideCap, QUALITY_SIDE[settings.quality]), quality: 0.7, camMeter });
   running = true;
   startedAt = performance.now();
   wakeMode = await keepAwake();
@@ -119,7 +121,7 @@ async function onStart() {
     started = true;
     $('startScreen').hidden = true;
     $('main').hidden = false;
-    analytics.track('camera_started', { delay_sec: settings.delaySec, quality: settings.quality, facing: settings.facing });
+    analytics.track('camera_started', { delay_sec: settings.delaySec, quality: settings.quality, facing: settings.facing, min_fps: !!(cam && cam.minFps), cam_fps_set: cam && cam.settings && cam.settings.frameRate ? Math.round(cam.settings.frameRate) : 0, cam_w: cam && cam.settings ? cam.settings.width || 0 : 0 });
   } catch (e) {
     analytics.track('camera_error', { kind: (e && e.name) || 'unknown', at: 'start' });
     $('startErr').textContent = cameraErrorText(e);
@@ -182,7 +184,8 @@ function loop() {
     const st = pacer.stats(now);
     const drawsNow = disp.drawCount;
     const pr = ring.takeStats();
-    analytics.track('perf', { fps: Math.round(st.fps * 10) / 10, enc_ms: Math.round(st.encodeMs), enc_recent_ms: Math.round(st.encRecentMs), enc_max_ms: Math.round(st.encMaxMs), draw_ms: Math.round(disp.drawMs), draws: drawsNow - lastDraws, skip: st.skippedBusy, fps_min: win.fpsMin === Infinity ? 0 : Math.round(win.fpsMin * 10) / 10, gap_max: Math.round(win.gapMax), slow: win.slow, mb_min: win.mbMin === Infinity ? 0 : Math.round(win.mbMin), mb_max: Math.round(win.mbMax), prune_max: pr.maxDrop, prune_ms: Math.round(pr.maxMs * 10) / 10, pruned: pr.dropped, stalls: stallCount, mb: Math.round(ring.bytes / 1e6), frames: ring.length, side: cap ? Math.max(cap.size.w, cap.size.h) : 0, quality: settings.quality, review: !!review });
+    const cm = camMeter.take();
+    analytics.track('perf', { fps: Math.round(st.fps * 10) / 10, enc_ms: Math.round(st.encodeMs), enc_recent_ms: Math.round(st.encRecentMs), enc_max_ms: Math.round(st.encMaxMs), draw_ms: Math.round(disp.drawMs), draws: drawsNow - lastDraws, skip: st.skippedBusy, fps_min: win.fpsMin === Infinity ? 0 : Math.round(win.fpsMin * 10) / 10, gap_max: Math.round(win.gapMax), slow: win.slow, mb_min: win.mbMin === Infinity ? 0 : Math.round(win.mbMin), mb_max: Math.round(win.mbMax), prune_max: pr.maxDrop, prune_ms: Math.round(pr.maxMs * 10) / 10, pruned: pr.dropped, stalls: stallCount, cam_fps_min: Math.round(cm.fpsMin * 10) / 10, cam_gap_max: Math.round(cm.gapMax), cam_frames: cm.frames, rvfc_miss: cm.miss, mb: Math.round(ring.bytes / 1e6), frames: ring.length, side: cap ? Math.max(cap.size.w, cap.size.h) : 0, quality: settings.quality, review: !!review });
     lastDraws = drawsNow;
     win = { gapMax: 0, slow: 0, fpsMin: Infinity, mbMin: Infinity, mbMax: 0, sampleAt: 0 };
   }
