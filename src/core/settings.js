@@ -17,7 +17,7 @@ function sanitize(raw) {
     delaySec: 'delaySec' in r ? clampDelay(r.delaySec) : DEFAULTS.delaySec,
     facing: r.facing === 'user' || r.facing === 'environment' ? r.facing : DEFAULTS.facing,
     mirror: typeof r.mirror === 'boolean' ? r.mirror : null,
-    quality: r.quality in QUALITY_SIDE ? r.quality : DEFAULTS.quality,
+    quality: Object.prototype.hasOwnProperty.call(QUALITY_SIDE, r.quality) ? r.quality : DEFAULTS.quality,
     rate: RATES.includes(r.rate) ? r.rate : DEFAULTS.rate,
     diag: r.diag === true,
   };

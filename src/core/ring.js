@@ -1,7 +1,9 @@
 // 시간 기준 프레임 링버퍼. 프레임 = { t: ms, blob: { size } }
 export class FrameRing {
-  constructor({ keepMs = 65000 } = {}) {
+  // keyAligned: H.264 조각처럼 키프레임부터만 풀 수 있는 경우, 앞을 지울 때 다음 키프레임 앞까지 함께 지워 맨 앞을 키프레임으로 둔다
+  constructor({ keepMs = 65000, keyAligned = false } = {}) {
     this.keepMs = keepMs;
+    this.keyAligned = keyAligned;
     this.clear();
   }
 
@@ -10,6 +12,7 @@ export class FrameRing {
     this._start = 0;
     this._bytes = 0;
     this._trimCut = -Infinity;
+    this._toKey = false;
     this._stats = { maxDrop: 0, maxMs: 0, dropped: 0 };
   }
 
@@ -36,8 +39,11 @@ export class FrameRing {
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
     const cut = Math.max(now - this.keepMs, this._trimCut);
     let n = 0;
-    while (n < maxDrop && this._start < this._a.length && this._a[this._start].t < cut) {
-      this._bytes -= this._a[this._start].blob.size || 0;
+    while (n < maxDrop && this._start < this._a.length) {
+      const head = this._a[this._start];
+      if (head.t < cut) this._toKey = this.keyAligned;
+      else if (!(this._toKey && !head.blob.key && this._start < this._a.length - 1)) { this._toKey = false; break; }
+      this._bytes -= head.blob.size || 0;
       this._a[this._start] = null;
       this._start++;
       n++;
@@ -74,6 +80,12 @@ export class FrameRing {
     if (!this.length || delayMs <= 0) return this.length ? 1 : 0;
     return Math.max(0, Math.min(1, (now - this.oldestT) / delayMs));
   }
+
+  // 저장소 모양(gop.js): 배열 인덱스 그대로. 앞이 지워지면 인덱스가 바뀌니 시각(t)으로 다시 찾는다.
+  get start() { return this._start; }
+  get end() { return this._a.length; }
+  at(i) { return this._a[i]; }
+  find(t) { const i = this._indexAt(t); return i >= 0 && this._a[i].t === t ? i : -1; }
 
   snapshot(from, to) {
     const out = [];

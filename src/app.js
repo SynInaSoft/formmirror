@@ -3,9 +3,13 @@ import { createPacer } from './core/pacing.js';
 import { DEFAULTS, PRESETS, QUALITY_SIDE, loadSettings, saveSettings, clampDelay, effectiveMirror } from './core/settings.js';
 import { createReview } from './core/review.js';
 import { createLifecycle } from './core/lifecycle.js';
+import { createLayers } from './core/layers.js';
 import { t, setLang, detectLang } from './i18n/index.js';
 import { openCamera, closeCamera, startCapture } from './capture.js';
 import { createDisplay } from './display.js';
+import { probeH264, startH264Capture, createH264Display } from './h264.js';
+import { chooseFpsMode } from './core/fpsmode.js';
+import { arrayStore } from './core/gop.js';
 import { keepAwake } from './wake.js';
 import { createRestarter } from './core/restarter.js';
 import { createPaceClock } from './core/paceclock.js';
@@ -25,10 +29,44 @@ const SHEET_IDLE_MS = 8000;
 
 const storage = (() => { try { return window.localStorage; } catch (_) { return null; } })();
 let settings = loadSettings(storage);
-const ring = new FrameRing({ keepMs: 65000 });
+let ring = new FrameRing({ keepMs: 65000 });
 const memGuard = createMemoryGuard({ cap: MEM_CAP, cooldownMs: 65000 });
-const pacer = createPacer({ minIntervalMs: 33 });
-const disp = createDisplay($('view'));
+const pacer30 = createPacer({ minIntervalMs: 33 });
+const pacer60 = createPacer({ minIntervalMs: 1000 / 60, tolMs: 8 });
+let pacer = pacer30;
+const dispJpeg = createDisplay($('view'));
+const dispH264 = createH264Display($('view'), { onFatal: (e) => fallbackTo30('decoder', e) });
+let disp = dispJpeg;
+
+// ---------- 60fps(웹 60) ----------
+// 지금은 주소에 ?fps=60 을 붙여 연 기기에서만 시도한다(한 번 켜면 기억, ?fps=30 으로 끔). iPad 실기 확인 뒤 기본으로 바꿀지 정한다.
+const FPS_KEY = 'fm.fps60';
+const want60 = (() => {
+  const q = new URLSearchParams(location.search).get('fps');
+  try {
+    if (q === '60') storage && storage.setItem(FPS_KEY, '1');
+    if (q === '30') storage && storage.removeItem(FPS_KEY);
+    return !!(storage && storage.getItem(FPS_KEY) === '1');
+  } catch (_) { return q === '60'; }
+})();
+let force30 = false;       // 60 방식이 실패하면 이번 실행 동안 30으로
+let fpsMode = 30, fpsWhy = 'off';
+function fallbackTo30(where, e) {
+  if (fpsMode !== 60 || force30) return;
+  force30 = true;
+  analytics.track('fps60_fallback', { where, kind: (e && e.name) || 'unknown' });
+  if (review) closeTop();
+  startEngine().catch((err) => showCamError(err));
+}
+async function decideFps() {
+  if (!want60 || force30) return chooseFpsMode({ want: false });
+  let capsMax, actual;
+  try { const c = cam.track.getCapabilities ? cam.track.getCapabilities() : {}; capsMax = c.frameRate && c.frameRate.max; } catch (_) {}
+  try { actual = cam.track.getSettings().frameRate; } catch (_) {}
+  const probe = capsMax >= 60 && actual >= 50 ? await probeH264(cam.video.videoWidth, cam.video.videoHeight) : null;
+  const r = chooseFpsMode({ want: true, capsMax, actual, enc: !!probe, dec: !!probe });
+  return { ...r, probe };
+}
 
 let cam = null, cap = null, running = false, started = false, startedAt = 0, reviewFrames = null, stallCount = 0;
 let review = null, locked = false;
@@ -71,10 +109,25 @@ function update(patch) {
 // ---------- 카메라 ----------
 async function openEngine() {
   stopEngine();
-  ring.clear(); pacer.reset(); disp.reset(); memGuard.reset(); paceClock.reset();
-  cam = await openCamera({ facing: settings.facing });
+  ring.clear(); dispJpeg.reset(); dispH264.reset(); memGuard.reset(); paceClock.reset();
+  const try60 = want60 && !force30;
+  cam = await openCamera({ facing: settings.facing, fps: try60 ? 60 : 30 });
   cam.track.addEventListener('ended', () => { if (started && document.visibilityState === 'visible') restartAfterStall(); });
-  cap = startCapture({ video: cam.video, ring, pacer, maxSide: Math.min(sideCap, QUALITY_SIDE[settings.quality]), quality: 0.7, paceClock });
+  const fm = await decideFps();
+  fpsMode = fm.mode; fpsWhy = fm.why;
+  if (fpsMode === 60) {
+    ring = new FrameRing({ keepMs: 65000, keyAligned: true });
+    pacer = pacer60; pacer.reset();
+    disp = dispH264; disp.setSource(ring);
+    cap = startH264Capture({ video: cam.video, ring, pacer, paceClock, config: fm.probe, onFatal: (e) => fallbackTo30('encoder', e) });
+  } else {
+    if (try60) { try { await cam.track.applyConstraints({ frameRate: { ideal: 30 } }); } catch (_) { /* 60으로 와도 박자가 30으로 솎음 */ } }
+    if (ring.keyAligned) ring = new FrameRing({ keepMs: 65000 });
+    pacer = pacer30; pacer.reset();
+    disp = dispJpeg;
+    cap = startCapture({ video: cam.video, ring, pacer, maxSide: Math.min(sideCap, QUALITY_SIDE[settings.quality]), quality: 0.7, paceClock });
+  }
+  if (try60) analytics.track('fps_mode', { mode: fpsMode, why: fpsWhy, codec: fm.probe ? fm.probe.codec : '' });
   running = true;
   startedAt = performance.now();
   wakeMode = await keepAwake();
@@ -121,7 +174,7 @@ async function onStart() {
     started = true;
     $('startScreen').hidden = true;
     $('main').hidden = false;
-    analytics.track('camera_started', { delay_sec: settings.delaySec, quality: settings.quality, facing: settings.facing });
+    analytics.track('camera_started', { fps_mode: fpsMode, delay_sec: settings.delaySec, quality: settings.quality, facing: settings.facing });
   } catch (e) {
     analytics.track('camera_error', { kind: (e && e.name) || 'unknown', at: 'start' });
     $('startErr').textContent = cameraErrorText(e);
@@ -138,12 +191,12 @@ function loop() {
   const mirror = effectiveMirror(settings);
   if (review) {
     review.tick(dt);
-    disp.show(review.current(), { mirror });
+    disp.show(review.current(), { mirror, ahead: review.playing ? 3 : 0 });
     renderReview();
   } else if (running) {
     const delayMs = settings.delaySec * 1000;
     const frame = ring.frameAt(now - delayMs);
-    disp.show(frame, { mirror });
+    disp.show(frame, { mirror, ahead: 3 });
     lagMs = frame ? now - frame.t : null;
     const fill = ring.fillRatio(now, delayMs);
     const ready = !frame;
@@ -186,7 +239,7 @@ function loop() {
     const pr = ring.takeStats();
     const pc = paceClock.take();
     const capNow = st.captured;
-    analytics.track('perf', { clock: pc.mode, cb_n: pc.calls, cb_kept: capNow - lastCaptured, cb_gap_max: Math.round(pc.gapMax), cb_fps_min: Math.round(pc.fpsMin * 10) / 10, fps: Math.round(st.fps * 10) / 10, enc_ms: Math.round(st.encodeMs), enc_recent_ms: Math.round(st.encRecentMs), enc_max_ms: Math.round(st.encMaxMs), draw_ms: Math.round(disp.drawMs), draws: drawsNow - lastDraws, skip: st.skippedBusy, fps_min: win.fpsMin === Infinity ? 0 : Math.round(win.fpsMin * 10) / 10, gap_max: Math.round(win.gapMax), slow: win.slow, mb_min: win.mbMin === Infinity ? 0 : Math.round(win.mbMin), mb_max: Math.round(win.mbMax), prune_max: pr.maxDrop, prune_ms: Math.round(pr.maxMs * 10) / 10, pruned: pr.dropped, stalls: stallCount, mb: Math.round(ring.bytes / 1e6), frames: ring.length, side: cap ? Math.max(cap.size.w, cap.size.h) : 0, quality: settings.quality, review: !!review });
+    analytics.track('perf', { fps_mode: fpsMode, clock: pc.mode, cb_n: pc.calls, cb_kept: capNow - lastCaptured, cb_gap_max: Math.round(pc.gapMax), cb_fps_min: Math.round(pc.fpsMin * 10) / 10, fps: Math.round(st.fps * 10) / 10, enc_ms: Math.round(st.encodeMs), enc_recent_ms: Math.round(st.encRecentMs), enc_max_ms: Math.round(st.encMaxMs), draw_ms: Math.round(disp.drawMs), draws: drawsNow - lastDraws, skip: st.skippedBusy, fps_min: win.fpsMin === Infinity ? 0 : Math.round(win.fpsMin * 10) / 10, gap_max: Math.round(win.gapMax), slow: win.slow, mb_min: win.mbMin === Infinity ? 0 : Math.round(win.mbMin), mb_max: Math.round(win.mbMax), prune_max: pr.maxDrop, prune_ms: Math.round(pr.maxMs * 10) / 10, pruned: pr.dropped, stalls: stallCount, mb: Math.round(ring.bytes / 1e6), frames: ring.length, side: cap ? Math.max(cap.size.w, cap.size.h) : 0, quality: settings.quality, review: !!review });
     lastDraws = drawsNow; lastCaptured = capNow;
     win = { gapMax: 0, slow: 0, fpsMin: Infinity, mbMin: Infinity, mbMax: 0, sampleAt: 0 };
   }
@@ -194,7 +247,7 @@ function loop() {
     const st = pacer.stats(now);
     $('diag').textContent = `${st.fps.toFixed(1)} fps · skip ${st.skippedBusy} · enc ${st.encRecentMs.toFixed(1)}(max ${st.encMaxMs.toFixed(0)})ms\n` +
       `lag ${lagMs === null ? '–' : Math.round(lagMs)}ms · ${(ring.bytes / 1e6).toFixed(1)}MB · ${ring.length}f\n` +
-      `${cap ? cap.mode : ''} ${cap ? cap.size.w + 'x' + cap.size.h : ''} · wake ${wakeMode} · stall ${stallCount}`;
+      `${fpsMode}fps(${fpsWhy}) ${cap ? cap.mode : ''} ${cap ? cap.size.w + 'x' + cap.size.h : ''} · wake ${wakeMode} · stall ${stallCount}`;
   }
   requestAnimationFrame(loop);
 }
@@ -215,38 +268,34 @@ function checkMemory() {
 }
 
 // ---------- 층(시트·되돌려보기): 뒤로 가기 = 한 단계 닫기 ----------
-const layers = [];
-function openLayer(name, closeFn) {
-  layers.push({ name, closeFn });
-  try { history.pushState({ fm: name }, ''); } catch (_) {}
-}
-function closeTop(fromPop) {
-  const top = layers.pop();
-  if (!top) return;
-  top.closeFn();
-  if (!fromPop) { try { history.back(); } catch (_) {} ignorePop++; }
-}
-let ignorePop = 0;
+const layers = createLayers(history);
+const openLayer = (name, closeFn) => layers.open(name, closeFn);
+const closeTop = () => layers.close();
 window.addEventListener('popstate', () => {
-  if (ignorePop > 0) { ignorePop--; return; }
-  if (locked) { try { history.pushState({ fm: 'lock' }, ''); } catch (_) {} return; }
-  closeTop(true);
+  if (layers.isPendingBack()) { layers.onPop(); return; }
+  if (locked) { layers.pushState({ fm: 'lock' }); return; }
+  layers.onPop();
 });
-window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !locked) closeTop(false); });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !locked) closeTop(); });
 
-// ---------- 딜레이 시트 ----------
+// ---------- 시트(딜레이·설정): 8초 무조작이면 닫힘 ----------
 let sheetIdle = null;
 function bumpIdle() {
   clearTimeout(sheetIdle);
-  sheetIdle = setTimeout(() => { if (layers.length && layers[layers.length - 1].name === 'delay') closeTop(false); }, SHEET_IDLE_MS);
+  const top = layers.top();
+  if (!top || (top.name !== 'delay' && top.name !== 'settings')) return;
+  const name = top.name;
+  sheetIdle = setTimeout(() => { const t2 = layers.top(); if (t2 && t2.name === name) closeTop(); }, SHEET_IDLE_MS);
 }
 function showSheet(id, name) {
-  if (layers.some((l) => l.name === name)) return;
+  if (layers.has(name)) return;
   $('sheetBack').hidden = false; $(id).hidden = false;
   openLayer(name, () => { $(id).hidden = true; $('sheetBack').hidden = true; clearTimeout(sheetIdle); });
-  if (name === 'delay') bumpIdle();
+  bumpIdle();
 }
-function setDelay(n) { update({ delaySec: clampDelay(n) }); if (layers.length) bumpIdle(); }
+// 시트 안을 만지는 동안은 닫지 않음
+['delaySheet', 'setSheet'].forEach((id) => $(id).addEventListener('pointerdown', bumpIdle));
+function setDelay(n) { update({ delaySec: clampDelay(n) }); bumpIdle(); }
 
 const presetBox = $('presets');
 for (const p of PRESETS) {
@@ -259,8 +308,8 @@ $('dMinus').onclick = () => setDelay(settings.delaySec - 1);
 $('dPlus').onclick = () => setDelay(settings.delaySec + 1);
 $('delayBtn').onclick = () => showSheet('delaySheet', 'delay');
 $('setBtn').onclick = () => showSheet('setSheet', 'settings');
-$('sheetBack').onclick = () => closeTop(false);
-document.querySelectorAll('.closeSheet').forEach((b) => { b.onclick = () => closeTop(false); });
+$('sheetBack').onclick = () => closeTop();
+document.querySelectorAll('.closeSheet').forEach((b) => { b.onclick = () => closeTop(); });
 
 // ---------- 설정 시트 ----------
 $('sFacing').onclick = async () => {
@@ -305,14 +354,15 @@ renderSettings();
 function enterReview() {
   const now = performance.now();
   const frames = ring.snapshot(now - REVIEW_MS, now);
-  if (!frames.length) return;
+  if (!frames.length) { toast(t('rewindEmpty'), 3000); return; }
   review = createReview(frames, { pressT: now, delayMs: settings.delaySec * 1000 });
   reviewFrames = frames;
+  if (disp === dispH264) disp.setSource(arrayStore(frames));
   review.setRate(settings.rate);
   analytics.track('review_opened', { delay_sec: settings.delaySec, frames: frames.length });
   disp.reset();
   $('main').hidden = true; $('review').hidden = false;
-  openLayer('review', () => { review = null; reviewFrames = null; disp.reset(); $('review').hidden = true; $('main').hidden = false; });
+  openLayer('review', () => { review = null; reviewFrames = null; disp.reset(); if (disp === dispH264) disp.setSource(ring); $('review').hidden = true; $('main').hidden = false; });
   renderReview(true);
 }
 let lastRev = '';
@@ -329,7 +379,7 @@ function renderReview(force) {
 }
 let seeking = false;
 $('rewindBtn').onclick = enterReview;
-$('revClose').onclick = () => closeTop(false);
+$('revClose').onclick = () => closeTop();
 $('revBack').onclick = () => { review && review.step(-1); };
 $('revFwd').onclick = () => { review && review.step(1); };
 $('revPlay').onclick = () => { review && review.toggle(); };
@@ -345,8 +395,8 @@ let holdTimer = null, holdStart = 0, holdRaf = 0;
 const ringEl = $('lockRing'), ringCircle = ringEl.querySelector('circle');
 function setLocked(v) {
   if (v === locked) return;
-  if (v) { try { history.pushState({ fm: 'lock' }, ''); } catch (_) {} }
-  else { ignorePop++; try { history.back(); } catch (_) { ignorePop--; } }
+  if (v) layers.pushState({ fm: 'lock' });
+  else layers.back();
   locked = v;
   $('lockLayer').hidden = !v;
   $('main').classList.toggle('locked', v);
@@ -376,9 +426,9 @@ $('lockBtn').onclick = () => setLocked(true);
 
 // ---------- 앱 전환 ----------
 const lifecycle = createLifecycle({
-  ring,
+  ring: { clear: () => ring.clear() },
   onRestart: () => {
-    if (review) closeTop(false);
+    if (review) closeTop();
     startEngine().catch((e) => showCamError(e));
   },
 });
@@ -405,7 +455,10 @@ window.__fm = {
   get settings() { return settings; },
   get review() { return review; },
   get locked() { return locked; },
-  ring,
+  get ring() { return ring; },
+  get fpsMode() { return fpsMode; },
+  get fpsWhy() { return fpsWhy; },
+  get disp() { return disp; },
   DEFAULTS,
 };
 

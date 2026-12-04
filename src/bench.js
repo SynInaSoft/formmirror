@@ -2,6 +2,8 @@ import { FrameRing } from './core/ring.js';
 import { createPacer } from './core/pacing.js';
 import { openCamera, startCapture } from './capture.js';
 import { createDisplay } from './display.js';
+import { probeH264, startH264Capture, createH264Display } from './h264.js';
+import { createPaceClock } from './core/paceclock.js';
 
 const $ = (id) => document.getElementById(id);
 const RUN_MS = 30000;
@@ -125,6 +127,57 @@ async function runWebCodecs(ms) {
   };
 }
 
+// 방식 B 60fps: 앱의 60 방식과 같은 부품(압축 → 링 → 1초 딜레이 해독·그리기)
+async function run60(ms) {
+  if (cam) { cam.stream.getTracks().forEach((t) => t.stop()); cam.video.remove(); cam = null; }
+  cam = await openCamera({ facing: 'environment', fps: 60 });
+  renderOut();
+  let capsMax, actual;
+  try { capsMax = cam.track.getCapabilities().frameRate.max; } catch (_) {}
+  try { actual = cam.track.getSettings().frameRate; } catch (_) {}
+  if (!(capsMax >= 60)) return { note: `카메라 최대 ${capsMax || '?'}fps라 60 안 됨` };
+  const probe = await probeH264(cam.video.videoWidth, cam.video.videoHeight);
+  if (!probe) return { note: 'H.264 60fps 압축·해독 지원 안 됨' };
+  const ring = new FrameRing({ keepMs: 65000, keyAligned: true });
+  const pacer = createPacer({ minIntervalMs: 1000 / 60, tolMs: 8 });
+  const paceClock = createPaceClock();
+  let fatal = null;
+  const disp = createH264Display($('view'), { onFatal: (e) => { fatal = e; } });
+  disp.setSource(ring);
+  const cap = startH264Capture({ video: cam.video, ring, pacer, paceClock, config: probe, onFatal: (e) => { fatal = e; } });
+  const t0 = performance.now();
+  let bytes = 0, lastNewest = null;
+  let d0 = null, dStart = 0;
+  await new Promise((resolve) => {
+    const tick = () => {
+      const now = performance.now();
+      disp.show(ring.frameAt(now - 1000), { ahead: 3 });
+      if (now - t0 > 2000 && d0 === null) { d0 = disp.drawCount; dStart = now; }
+      if (now - t0 >= ms || fatal) { resolve(); return; }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    const iv = setInterval(() => {
+      const now = performance.now();
+      const fresh = ring.snapshot(lastNewest === null ? -Infinity : lastNewest + 0.0001, Infinity);
+      for (const f of fresh) bytes += f.blob.size;
+      if (ring.newestT !== null) lastNewest = ring.newestT;
+      $('live').textContent = `60fps H.264 · ${fmt(pacer.stats(now).fps)} fps · ${Math.ceil((ms - (now - t0)) / 1000)}초 남음`;
+      if (now - t0 >= ms || fatal) clearInterval(iv);
+    }, 250);
+  });
+  const drawFps = d0 === null ? 0 : ((disp.drawCount - d0) * 1000) / (performance.now() - dStart);
+  cap.stop(); disp.reset();
+  const dur = (performance.now() - t0) / 1000;
+  const st = pacer.stats();
+  const tried = st.captured + st.skippedBusy;
+  return {
+    fps: st.captured / dur, skipPct: tried ? (st.skippedBusy * 100) / tried : 0, encodeMs: st.encodeMs,
+    mbPerMin: (bytes / 1e6) * (60 / dur), drawFps, drawMs: disp.drawMs, codec: probe.codec, actual, capsMax,
+    note: fatal ? `오류 ${fatal.name || fatal}` : '',
+  };
+}
+
 async function ensureCam() {
   if (cam) return;
   cam = await openCamera({ facing: 'environment' });
@@ -158,6 +211,19 @@ $('bSoak').onclick = async () => {
   addRow({ name: 'A JPEG 640px 10분', ...r, pass: verdict(r.fps, r.skipPct) && last >= 27, note: `분당 ${r.perMin.map((x) => fmt(x)).join(',')}` });
   $('live').textContent = '10분 시험 끝';
   $('bSoak').disabled = false;
+};
+
+$('b60').onclick = async () => {
+  $('b60').disabled = true;
+  try {
+    const r = await run60(RUN_MS);
+    if (r.fps === undefined) addRow({ name: 'B H.264 60fps', fps: NaN, skipPct: NaN, encodeMs: NaN, mbPerMin: NaN, pass: false, note: r.note });
+    else addRow({ name: `B H.264 60fps (${r.codec})`, ...r, pass: r.fps >= 55 && r.skipPct <= 5 && r.drawFps >= 55 && !r.note, note: `화면 ${fmt(r.drawFps)}fps · 그리기 ${fmt(r.drawMs)}ms · 카메라 ${r.actual}/${r.capsMax}fps${r.note ? ' · ' + r.note : ''}` });
+    $('live').textContent = '60fps 시험 끝';
+  } catch (e) {
+    $('live').textContent = `오류: ${e && e.name ? e.name : e}`;
+  }
+  $('bCopy').disabled = false; $('b60').disabled = false;
 };
 
 $('bCopy').onclick = async () => {

@@ -38,4 +38,5 @@ export default {
   speed: '속도',
   camStalled: '카메라가 멈춰서 다시 켰어요',
   retry: '다시 켜기',
+  rewindEmpty: '아직 쌓인 영상이 없어요. 잠시 뒤 다시 눌러 주세요.',
 };

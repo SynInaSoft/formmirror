@@ -1,9 +1,9 @@
 // 캡처 박자: 카메라 프레임마다 불려 "이번 프레임을 쌓을지" 정한다.
 // 박자보다 20ms까지 이르게 온 프레임은 받는다(흔들림 여유). 평균은 due가 지킨다.
-const TOL_MS = 20;
+const TOL_MS = 20; // 30fps 기본. 60fps는 박자(16.7ms)보다 작아야 해서 createPacer의 tolMs로 따로 준다
 const WINDOW_MS = 2000;
 
-export function createPacer({ minIntervalMs = 33 } = {}) {
+export function createPacer({ minIntervalMs = 33, tolMs = TOL_MS } = {}) {
   let due = null;
   let captured = 0;
   let skippedBusy = 0;
@@ -18,7 +18,7 @@ export function createPacer({ minIntervalMs = 33 } = {}) {
     // 시각이 되돌아가거나(시계 전환·카메라 재시작) 2박자 넘게 비면 새로 시작한다. 버리는 쪽으로 계속 막히는 경로는 없다.
     shouldCapture(t, busy) {
       if (due === null || t < due - minIntervalMs || t - due > 2 * minIntervalMs) due = t - minIntervalMs;
-      if (t < due + minIntervalMs - TOL_MS) return false;
+      if (t < due + minIntervalMs - tolMs) return false;
       if (busy) { skippedBusy++; return false; }
       due = Math.max(due + minIntervalMs, t - minIntervalMs);
       captured++;

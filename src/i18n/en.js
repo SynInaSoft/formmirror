@@ -38,4 +38,5 @@ export default {
   speed: 'Speed',
   camStalled: 'Camera stopped, restarted it',
   retry: 'Turn camera on',
+  rewindEmpty: 'Nothing recorded yet. Try again in a moment.',
 };

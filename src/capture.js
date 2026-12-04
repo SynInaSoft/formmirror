@@ -1,7 +1,7 @@
 // 카메라 열기 + JPEG 캡처 루프 (브라우저 전용)
 
-export async function openCamera({ facing = 'environment' } = {}) {
-  const want = { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
+export async function openCamera({ facing = 'environment', fps = 30 } = {}) {
+  const want = { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: fps } };
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: want, audio: false });
