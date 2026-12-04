@@ -226,6 +226,25 @@ $('b60').onclick = async () => {
   $('bCopy').disabled = false; $('b60').disabled = false;
 };
 
+// 자세 인식(MediaPipe 0.10.21 lite) 시험: 누를 때만 모델을 받는다(약 16MB)
+$('bPose').onclick = async () => {
+  $('bPose').disabled = true;
+  try {
+    await ensureCam();
+    $('live').textContent = '자세 모델 받는 중(처음 한 번 약 16MB)';
+    const { runPose } = await import('./benchpose.js');
+    const r = await runPose({ cam, canvas: $('view'), ms: RUN_MS, onLive: (s) => { $('live').textContent = s; } });
+    const pass = r.capFps >= 28 && r.capSkipPct <= 5 && r.withHz >= 9;
+    addRow({ name: `자세 인식 lite (${r.delegate})`, fps: r.capFps, skipPct: r.capSkipPct, encodeMs: r.withMs, mbPerMin: NaN, pass,
+      note: `준비 ${fmt(r.loadMs / 1000)}초 · 계산만 ${fmt(r.aloneMs)}ms(최대 ${fmt(r.aloneMaxMs, 0)}) ${fmt(r.aloneHz)}회/초 · 사람 찾음 ${fmt(r.foundPct, 0)}% · 저장과 함께 ${fmt(r.withMs)}ms(최대 ${fmt(r.withMaxMs, 0)}) ${fmt(r.withHz)}회/초 · 압축 ${fmt(r.encMs)}ms${Number.isFinite(r.memMB) ? ` · JS 메모리 ${fmt(r.memMB, 0)}MB` : ''}${r.note ? ' · ' + r.note : ''}` });
+    $('live').textContent = '자세 시험 끝';
+  } catch (e) {
+    $('live').textContent = `오류: ${(e && (e.message || e.name)) || e}`.slice(0, 120);
+    addRow({ name: '자세 인식 lite', fps: NaN, skipPct: NaN, encodeMs: NaN, mbPerMin: NaN, pass: false, note: `오류 ${(e && (e.message || e.name)) || e}`.slice(0, 120) });
+  }
+  $('bCopy').disabled = false; $('bPose').disabled = false;
+};
+
 $('bCopy').onclick = async () => {
   const txt = $('out').value;
   try { await navigator.clipboard.writeText(txt); $('live').textContent = '복사됨'; }
