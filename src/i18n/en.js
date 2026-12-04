@@ -38,5 +38,8 @@ export default {
   speed: 'Speed',
   camStalled: 'Camera stopped, restarted it',
   retry: 'Turn camera on',
+  pose: 'Skeleton',
+  poseLoading: 'Preparing skeleton (first time downloads about 16 MB)',
+  poseFail: 'Skeleton is not available on this device',
   rewindEmpty: 'Nothing recorded yet. Try again in a moment.',
 };

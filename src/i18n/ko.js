@@ -38,5 +38,8 @@ export default {
   speed: '속도',
   camStalled: '카메라가 멈춰서 다시 켰어요',
   retry: '다시 켜기',
+  pose: '뼈대 표시',
+  poseLoading: '뼈대 준비 중이에요(처음 한 번 약 16MB 받음)',
+  poseFail: '이 기기에서는 뼈대를 표시할 수 없어요',
   rewindEmpty: '아직 쌓인 영상이 없어요. 잠시 뒤 다시 눌러 주세요.',
 };

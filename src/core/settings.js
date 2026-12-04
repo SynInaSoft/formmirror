@@ -1,5 +1,5 @@
 // 설정 기본값·저장·검사. 저장소는 localStorage 같은 { getItem, setItem }.
-export const DEFAULTS = Object.freeze({ delaySec: 5, facing: 'environment', mirror: null, quality: 'normal', rate: 1, diag: false });
+export const DEFAULTS = Object.freeze({ delaySec: 5, facing: 'environment', mirror: null, quality: 'normal', rate: 1, diag: false, pose: false });
 export const PRESETS = [3, 5, 8, 10, 15, 20, 30];
 export const QUALITY_SIDE = { normal: 640, high: 960 };
 export const RATES = [0.25, 0.5, 1];
@@ -20,6 +20,7 @@ function sanitize(raw) {
     quality: Object.prototype.hasOwnProperty.call(QUALITY_SIDE, r.quality) ? r.quality : DEFAULTS.quality,
     rate: RATES.includes(r.rate) ? r.rate : DEFAULTS.rate,
     diag: r.diag === true,
+    pose: r.pose === true,
   };
 }
 

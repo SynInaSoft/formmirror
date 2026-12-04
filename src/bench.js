@@ -128,7 +128,7 @@ async function runWebCodecs(ms) {
 }
 
 // 방식 B 60fps: 앱의 60 방식과 같은 부품(압축 → 링 → 1초 딜레이 해독·그리기)
-async function run60(ms) {
+async function run60(ms, { withPose = false } = {}) {
   if (cam) { cam.stream.getTracks().forEach((t) => t.stop()); cam.video.remove(); cam = null; }
   cam = await openCamera({ facing: 'environment', fps: 60 });
   renderOut();
@@ -143,6 +143,12 @@ async function run60(ms) {
   const paceClock = createPaceClock();
   let fatal = null;
   const disp = createH264Display($('view'), { onFatal: (e) => { fatal = e; } });
+  let pose = null, poseN = 0, poseFound = 0, poseMax = 0, poseSum = 0, lastPose = 0;
+  if (withPose) {
+    $('live').textContent = '자세 모델 받는 중(처음 한 번 약 16MB)';
+    const { loadPose } = await import('./pose.js');
+    pose = await loadPose();
+  }
   disp.setSource(ring);
   const cap = startH264Capture({ video: cam.video, ring, pacer, paceClock, config: probe, onFatal: (e) => { fatal = e; } });
   const t0 = performance.now();
@@ -152,6 +158,13 @@ async function run60(ms) {
     const tick = () => {
       const now = performance.now();
       disp.show(ring.frameAt(now - 1000), { ahead: 3 });
+      if (pose && now - lastPose >= 100) {
+        lastPose = now;
+        const s = performance.now();
+        const lm = pose.detect(cam.video);
+        const d = performance.now() - s;
+        poseN++; poseSum += d; if (poseN > 3 && d > poseMax) poseMax = d; if (lm) poseFound++;
+      }
       if (now - t0 > 2000 && d0 === null) { d0 = disp.drawCount; dStart = now; }
       if (now - t0 >= ms || fatal) { resolve(); return; }
       requestAnimationFrame(tick);
@@ -167,7 +180,9 @@ async function run60(ms) {
     }, 250);
   });
   const drawFps = d0 === null ? 0 : ((disp.drawCount - d0) * 1000) / (performance.now() - dStart);
+  const poseDur = (performance.now() - t0) / 1000;
   cap.stop(); disp.reset();
+  if (pose) pose.close();
   const dur = (performance.now() - t0) / 1000;
   const st = pacer.stats();
   const tried = st.captured + st.skippedBusy;
@@ -175,6 +190,7 @@ async function run60(ms) {
     fps: st.captured / dur, skipPct: tried ? (st.skippedBusy * 100) / tried : 0, encodeMs: st.encodeMs,
     mbPerMin: (bytes / 1e6) * (60 / dur), drawFps, drawMs: disp.drawMs, codec: probe.codec, actual, capsMax,
     note: fatal ? `오류 ${fatal.name || fatal}` : '',
+    pose: pose ? { delegate: pose.delegate, ms: poseN ? poseSum / poseN : NaN, max: poseMax, hz: poseN / poseDur, foundPct: poseN ? (poseFound * 100) / poseN : 0 } : null,
   };
 }
 
@@ -224,6 +240,24 @@ $('b60').onclick = async () => {
     $('live').textContent = `오류: ${e && e.name ? e.name : e}`;
   }
   $('bCopy').disabled = false; $('b60').disabled = false;
+};
+
+// 60fps + 자세 함께: 앱에서 둘 다 켰을 때의 모양(60 저장·표시 + 자세 초당 10번)
+$('b60Pose').onclick = async () => {
+  $('b60Pose').disabled = true;
+  try {
+    const r = await run60(RUN_MS, { withPose: true });
+    if (r.fps === undefined) addRow({ name: '60fps + 자세', fps: NaN, skipPct: NaN, encodeMs: NaN, mbPerMin: NaN, pass: false, note: r.note });
+    else {
+      const p = r.pose;
+      addRow({ name: `60fps + 자세 (${p.delegate})`, ...r, encodeMs: p.ms, pass: r.fps >= 55 && r.skipPct <= 5 && r.drawFps >= 55 && p.hz >= 9 && !r.note,
+        note: `화면 ${fmt(r.drawFps)}fps · 압축 ${fmt(r.encodeMs)}ms · 자세 ${fmt(p.ms)}ms(최대 ${fmt(p.max, 0)}) ${fmt(p.hz)}회/초 · 사람 찾음 ${fmt(p.foundPct, 0)}%${r.note ? ' · ' + r.note : ''}` });
+    }
+    $('live').textContent = '60fps + 자세 시험 끝';
+  } catch (e) {
+    $('live').textContent = `오류: ${(e && (e.message || e.name)) || e}`.slice(0, 120);
+  }
+  $('bCopy').disabled = false; $('b60Pose').disabled = false;
 };
 
 // 자세 인식(MediaPipe 0.10.21 lite) 시험: 누를 때만 모델을 받는다(약 16MB)

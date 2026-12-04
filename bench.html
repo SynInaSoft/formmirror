@@ -30,6 +30,7 @@
   <button id="bSoak" disabled>10분 오래 돌리기</button>
   <button id="b60">60fps 시험(30초)</button>
   <button id="bPose">자세 인식 시험(30초)</button>
+  <button id="b60Pose">60fps + 자세 시험(30초)</button>
   <button id="bCopy" disabled>결과 복사</button>
 </div>
 <div id="live">대기 중</div>
@@ -38,7 +39,7 @@
   <thead><tr><th>방식</th><th>평균 fps</th><th>건너뜀</th><th>처리 ms</th><th>MB/분</th><th>판정</th></tr></thead>
   <tbody></tbody>
 </table></div>
-<p>합격: 평균 28fps 이상, 건너뜀 5% 이하. 10분 시험은 마지막 1분 27fps 이상. 60fps 시험은 저장·화면 모두 55fps 이상. 자세 인식 시험은 자세를 초당 10번 계산하면서 저장 28fps 이상·건너뜀 5% 이하(처리 ms 칸은 자세 계산 1번 시간).</p>
+<p>합격: 평균 28fps 이상, 건너뜀 5% 이하. 10분 시험은 마지막 1분 27fps 이상. 60fps 시험은 저장·화면 모두 55fps 이상. 자세 인식 시험은 자세를 초당 10번 계산하면서 저장 28fps 이상·건너뜀 5% 이하(처리 ms 칸은 자세 계산 1번 시간). 60fps + 자세는 60fps 합격 기준에 자세 초당 9번 이상을 더함.</p>
 <textarea id="out" readonly></textarea>
 <script type="module" src="src/bench.js"></script>
 </body>
