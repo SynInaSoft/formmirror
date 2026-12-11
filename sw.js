@@ -1,9 +1,10 @@
 // 앱 파일을 기기에 저장해 두고 인터넷 없이도 열리게 한다. 파일을 바꾸면 VERSION을 올린다.
-const VERSION = 'fm-v19';
+const VERSION = 'fm-v21';
 const FILES = [
   './', './index.html', './app.css', './manifest.webmanifest', './icons/icon-152.png', './icons/icon-167.png', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',
-  './src/app.js', './src/analytics.js', './src/config.js', './src/wake.js', './src/capture.js', './src/display.js', './src/h264.js', './src/pose.js',
-  './src/core/ring.js', './src/core/pacing.js', './src/core/paceclock.js', './src/core/settings.js', './src/core/review.js', './src/core/lifecycle.js', './src/core/restarter.js', './src/core/stall.js', './src/core/memory.js', './src/core/layers.js', './src/core/gop.js', './src/core/fpsmode.js', './src/core/fpsguard.js', './src/core/posering.js',
+  './src/app.js', './src/analytics.js', './src/config.js', './src/wake.js', './src/shell.js', './src/capture.js', './src/display.js', './src/h264.js', './src/pose.js',
+  './src/core/ring.js', './src/core/pacing.js', './src/core/paceclock.js', './src/core/settings.js', './src/core/review.js', './src/core/lifecycle.js', './src/core/restarter.js', './src/core/stall.js', './src/core/memory.js', './src/core/layers.js', './src/core/gop.js', './src/core/fpsmode.js', './src/core/fpsguard.js', './src/core/posering.js', './src/core/ratemeter.js',
+  './src/core/generation.js',
   './src/i18n/index.js', './src/i18n/ko.js', './src/i18n/en.js',
   './vendor/posthog-1.450.0.no-external.js', './vendor/sentry-11.13.0.bundle.min.js',
 ];

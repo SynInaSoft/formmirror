@@ -21,7 +21,25 @@ export async function openCamera({ facing = 'environment', fps = 30 } = {}) {
   await video.play();
   if (!video.videoWidth) await new Promise((r) => video.addEventListener('loadedmetadata', r, { once: true }));
   const track = stream.getVideoTracks()[0];
-  return { video, stream, track, settings: track && track.getSettings ? track.getSettings() : {} };
+  return { video, stream, track, want, settings: track && track.getSettings ? track.getSettings() : {} };
+}
+
+const camSettings = (track) => { try { return track.getSettings() || {}; } catch (_) { return {}; } };
+// 열린 카메라의 fps를 올려 본다(120 방식). judge({ before, after })가 안 된다고 하면 처음 요청(60)으로 되돌린다.
+// 해상도는 처음 요청 그대로 두고 fps만 올린다(facingMode는 열린 트랙에 다시 주지 않음).
+export async function raiseCameraFps(cam, fps, judge) {
+  const base = { width: cam.want.width, height: cam.want.height };
+  const before = camSettings(cam.track);
+  try { await cam.track.applyConstraints({ ...base, frameRate: { ideal: fps } }); } catch (_) { return { ok: false, why: 'cam_apply', before, after: before, restored: before }; }
+  const after = camSettings(cam.track);
+  const j = judge({ before, after });
+  const restored = j.ok ? null : await restoreCameraFps(cam);
+  return { ...j, before, after, restored };
+}
+// 처음 요청(해상도·fps)으로 되돌리고 그 뒤 설정을 돌려준다
+export async function restoreCameraFps(cam) {
+  try { await cam.track.applyConstraints({ width: cam.want.width, height: cam.want.height, frameRate: cam.want.frameRate }); } catch (_) {}
+  return camSettings(cam.track);
 }
 
 export function closeCamera(cam) {
@@ -100,4 +118,35 @@ export function startCapture({ video, ring, pacer, maxSide = 640, quality = 0.7,
     setMaxSide(n) { side = n; },
     get size() { return { w: cw, h: ch }; },
   };
+}
+
+// 카메라가 실제로 주는 장수를 ms 동안 센다(링에 쌓기 전, 120 판정용). useProcessor면 트랙 복제본을
+// MediaStreamTrackProcessor로 읽고(복제본만 멈춤), 아니면 video의 rVFC 횟수를 센다.
+// signal(AbortSignal)이 끊기면(화면 숨김·새 시작) 곧바로 멈추고 복제본도 끈다.
+export async function countCameraFrames(cam, ms, useProcessor, signal = null) {
+  const t0 = performance.now();
+  if (signal && signal.aborted) return { frames: 0, ms: 0 };
+  if (useProcessor && typeof MediaStreamTrackProcessor === 'function') {
+    const tr = cam.track.clone();
+    const rd = new MediaStreamTrackProcessor({ track: tr }).readable.getReader();
+    let n = 0;
+    const stop = () => { rd.cancel().catch(() => {}); tr.stop(); };
+    const stopAt = setTimeout(stop, ms);
+    if (signal) signal.addEventListener('abort', stop, { once: true });
+    try {
+      for (;;) { const r = await rd.read(); if (r.done) break; r.value.close(); n++; }
+    } catch (_) { /* 취소 */ }
+    clearTimeout(stopAt);
+    if (signal) signal.removeEventListener('abort', stop);
+    tr.stop();
+    return { frames: n, ms: performance.now() - t0 };
+  }
+  let n = 0;
+  await new Promise((resolve) => {
+    const cb = () => { n++; if (performance.now() - t0 < ms && !(signal && signal.aborted)) cam.video.requestVideoFrameCallback(cb); else resolve(); };
+    cam.video.requestVideoFrameCallback(cb);
+    setTimeout(resolve, ms + 500);
+    if (signal) signal.addEventListener('abort', resolve, { once: true });
+  });
+  return { frames: n, ms: performance.now() - t0 };
 }

@@ -1,9 +1,11 @@
 import { FrameRing } from './core/ring.js';
 import { createPacer } from './core/pacing.js';
-import { openCamera, startCapture } from './capture.js';
+import { openCamera, startCapture, raiseCameraFps } from './capture.js';
 import { createDisplay } from './display.js';
 import { probeH264, startH264Capture, createH264Display } from './h264.js';
 import { createPaceClock } from './core/paceclock.js';
+import { fpsParams, pre120, judge120Camera, CODECS_120 } from './core/fpsmode.js';
+import { createRateMeter } from './core/ratemeter.js';
 
 const $ = (id) => document.getElementById(id);
 const RUN_MS = 30000;
@@ -127,22 +129,50 @@ async function runWebCodecs(ms) {
   };
 }
 
-// 방식 B 60fps: 앱의 60 방식과 같은 부품(압축 → 링 → 1초 딜레이 해독·그리기)
-async function run60(ms, { withPose = false } = {}) {
+// 화면 갱신(rAF) 주사율: 1초 재기
+function measureRaf(ms = 1000) {
+  const m = createRateMeter();
+  return new Promise((resolve) => {
+    const t0 = performance.now();
+    const f = (now) => { m.push(now); if (now - t0 >= ms) resolve(m.hz); else requestAnimationFrame(f); };
+    requestAnimationFrame(f);
+  });
+}
+
+// 방식 B 60·120fps: 앱의 60·120 방식과 같은 부품(압축 → 링 → 1초 딜레이 해독·그리기)
+async function runHigh(fps, ms, { withPose = false } = {}) {
   if (cam) { cam.stream.getTracks().forEach((t) => t.stop()); cam.video.remove(); cam = null; }
   cam = await openCamera({ facing: 'environment', fps: 60 });
   renderOut();
+  const P = fpsParams(fps);
+  const rafHz0 = await measureRaf();
   let capsMax, actual;
   try { capsMax = cam.track.getCapabilities().frameRate.max; } catch (_) {}
   try { actual = cam.track.getSettings().frameRate; } catch (_) {}
-  if (!(capsMax >= 60)) return { note: `카메라 최대 ${capsMax || '?'}fps라 60 안 됨` };
-  const probe = await probeH264(cam.video.videoWidth, cam.video.videoHeight);
-  if (!probe) return { note: 'H.264 60fps 압축·해독 지원 안 됨' };
+  const base = { capsMax, actual, rafHz: rafHz0 };
+  if (!(capsMax >= 60)) return { ...base, note: `카메라 최대 ${capsMax || '?'}fps라 60 안 됨` };
+  let probe, source = '';
+  if (fps === 120) {
+    const pre = pre120({ cap: 120, mode60: 60, capsMax, width: cam.video.videoWidth, height: cam.video.videoHeight, screenHz: rafHz0, hasProcessor: typeof MediaStreamTrackProcessor === 'function' });
+    if (!pre.go) return { ...base, note: `120 안 함(${pre.why})` };
+    const up = await raiseCameraFps(cam, 120, judge120Camera);
+    base.actual = up.after && up.after.frameRate;
+    if (!up.ok) return { ...base, note: `카메라 120 안 됨(${up.why}, ${up.after.width}x${up.after.height}@${up.after.frameRate})` };
+    source = pre.source;
+    probe = await probeH264(cam.video.videoWidth, cam.video.videoHeight, 120, { codecs: CODECS_120, bitrate: P.bitrate });
+    if (!probe) return { ...base, note: 'H.264 120fps(레벨 4.2) 압축·해독 지원 안 됨' };
+  } else {
+    probe = await probeH264(cam.video.videoWidth, cam.video.videoHeight);
+    if (!probe) return { ...base, note: 'H.264 60fps 압축·해독 지원 안 됨' };
+  }
+  renderOut();
   const ring = new FrameRing({ keepMs: 65000, keyAligned: true });
-  const pacer = createPacer({ minIntervalMs: 1000 / 60, tolMs: 8 });
+  const pacer = createPacer({ minIntervalMs: P.intervalMs, tolMs: P.tolMs });
   const paceClock = createPaceClock();
+  const raf = createRateMeter();
   let fatal = null;
   const disp = createH264Display($('view'), { onFatal: (e) => { fatal = e; } });
+  disp.configure({ gop: P.gop, held: P.heldMax });
   let pose = null, poseN = 0, poseFound = 0, poseMax = 0, poseSum = 0, lastPose = 0;
   if (withPose) {
     $('live').textContent = '자세 모델 받는 중(처음 한 번 약 16MB)';
@@ -150,14 +180,15 @@ async function run60(ms, { withPose = false } = {}) {
     pose = await loadPose();
   }
   disp.setSource(ring);
-  const cap = startH264Capture({ video: cam.video, ring, pacer, paceClock, config: probe, onFatal: (e) => { fatal = e; } });
+  const cap = startH264Capture({ video: cam.video, ring, pacer, paceClock, config: probe, onFatal: (e) => { fatal = e; }, gop: P.gop, busyQ: P.busyQ, track: source === 'processor' ? cam.track : null });
   const t0 = performance.now();
   let bytes = 0, lastNewest = null;
   let d0 = null, dStart = 0;
   await new Promise((resolve) => {
     const tick = () => {
       const now = performance.now();
-      disp.show(ring.frameAt(now - 1000), { ahead: 3 });
+      raf.push(now);
+      disp.show(ring.frameAt(now - 1000), { ahead: P.ahead });
       if (pose && now - lastPose >= 100) {
         lastPose = now;
         const s = performance.now();
@@ -175,7 +206,7 @@ async function run60(ms, { withPose = false } = {}) {
       const fresh = ring.snapshot(lastNewest === null ? -Infinity : lastNewest + 0.0001, Infinity);
       for (const f of fresh) bytes += f.blob.size;
       if (ring.newestT !== null) lastNewest = ring.newestT;
-      $('live').textContent = `60fps H.264 · ${fmt(pacer.stats(now).fps)} fps · ${Math.ceil((ms - (now - t0)) / 1000)}초 남음`;
+      $('live').textContent = `${fps}fps H.264 · ${fmt(pacer.stats(now).fps)} fps · ${Math.ceil((ms - (now - t0)) / 1000)}초 남음`;
       if (now - t0 >= ms || fatal) clearInterval(iv);
     }, 250);
   });
@@ -188,7 +219,7 @@ async function run60(ms, { withPose = false } = {}) {
   const tried = st.captured + st.skippedBusy;
   return {
     fps: st.captured / dur, skipPct: tried ? (st.skippedBusy * 100) / tried : 0, encodeMs: st.encodeMs,
-    mbPerMin: (bytes / 1e6) * (60 / dur), drawFps, drawMs: disp.drawMs, codec: probe.codec, actual, capsMax,
+    mbPerMin: (bytes / 1e6) * (60 / dur), drawFps, drawMs: disp.drawMs, codec: probe.codec, actual: base.actual, capsMax, rafHz: raf.hz || rafHz0, capMode: cap.mode,
     note: fatal ? `오류 ${fatal.name || fatal}` : '',
     pose: pose ? { delegate: pose.delegate, ms: poseN ? poseSum / poseN : NaN, max: poseMax, hz: poseN / poseDur, foundPct: poseN ? (poseFound * 100) / poseN : 0 } : null,
   };
@@ -232,9 +263,9 @@ $('bSoak').onclick = async () => {
 $('b60').onclick = async () => {
   $('b60').disabled = true;
   try {
-    const r = await run60(RUN_MS);
-    if (r.fps === undefined) addRow({ name: 'B H.264 60fps', fps: NaN, skipPct: NaN, encodeMs: NaN, mbPerMin: NaN, pass: false, note: r.note });
-    else addRow({ name: `B H.264 60fps (${r.codec})`, ...r, pass: r.fps >= 55 && r.skipPct <= 5 && r.drawFps >= 55 && !r.note, note: `화면 ${fmt(r.drawFps)}fps · 그리기 ${fmt(r.drawMs)}ms · 카메라 ${r.actual}/${r.capsMax}fps${r.note ? ' · ' + r.note : ''}` });
+    const r = await runHigh(60, RUN_MS);
+    if (r.fps === undefined) addRow({ name: 'B H.264 60fps', fps: NaN, skipPct: NaN, encodeMs: NaN, mbPerMin: NaN, pass: false, note: `${r.note} · 화면 rAF ${fmt(r.rafHz, 0)}Hz` });
+    else addRow({ name: `B H.264 60fps (${r.codec})`, ...r, pass: r.fps >= 55 && r.skipPct <= 5 && r.drawFps >= 55 && !r.note, note: `화면 ${fmt(r.drawFps)}fps · 그리기 ${fmt(r.drawMs)}ms · 카메라 ${r.actual}/${r.capsMax}fps · 화면 rAF ${fmt(r.rafHz, 0)}Hz${r.note ? ' · ' + r.note : ''}` });
     $('live').textContent = '60fps 시험 끝';
   } catch (e) {
     $('live').textContent = `오류: ${e && e.name ? e.name : e}`;
@@ -242,11 +273,30 @@ $('b60').onclick = async () => {
   $('bCopy').disabled = false; $('b60').disabled = false;
 };
 
+// 120fps: 카메라 최대 120급 + (카메라 프레임 직접 읽기 또는 100Hz 이상 화면) + H.264 레벨 4.2일 때만.
+// 합격: 저장 110fps 이상·건너뜀 5% 이하·화면은 rAF 주사율(최대 120)의 90% 이상(60Hz 화면이면 약 54)
+$('b120').onclick = async () => {
+  $('b120').disabled = true;
+  try {
+    const r = await runHigh(120, RUN_MS);
+    if (r.fps === undefined) addRow({ name: 'B H.264 120fps', fps: NaN, skipPct: NaN, encodeMs: NaN, mbPerMin: NaN, pass: false, note: `${r.note} · 카메라 ${r.actual || '?'}/${r.capsMax || '?'}fps · 화면 rAF ${fmt(r.rafHz, 0)}Hz` });
+    else {
+      const drawNeed = Math.min(r.rafHz || 60, 120) * 0.9;
+      addRow({ name: `B H.264 120fps (${r.codec}, ${r.capMode})`, ...r, pass: r.fps >= 110 && r.skipPct <= 5 && r.drawFps >= drawNeed && !r.note,
+        note: `화면 ${fmt(r.drawFps)}fps · 그리기 ${fmt(r.drawMs)}ms · 카메라 ${r.actual}/${r.capsMax}fps · 화면 rAF ${fmt(r.rafHz, 0)}Hz${r.note ? ' · ' + r.note : ''}` });
+    }
+    $('live').textContent = '120fps 시험 끝';
+  } catch (e) {
+    $('live').textContent = `오류: ${(e && (e.message || e.name)) || e}`.slice(0, 120);
+  }
+  $('bCopy').disabled = false; $('b120').disabled = false;
+};
+
 // 60fps + 자세 함께: 앱에서 둘 다 켰을 때의 모양(60 저장·표시 + 자세 초당 10번)
 $('b60Pose').onclick = async () => {
   $('b60Pose').disabled = true;
   try {
-    const r = await run60(RUN_MS, { withPose: true });
+    const r = await runHigh(60, RUN_MS, { withPose: true });
     if (r.fps === undefined) addRow({ name: '60fps + 자세', fps: NaN, skipPct: NaN, encodeMs: NaN, mbPerMin: NaN, pass: false, note: r.note });
     else {
       const p = r.pose;

@@ -11,7 +11,8 @@ export function cleanProps(props) {
   return out;
 }
 
-export function createAnalytics({ config, loadScript, win }) {
+// shell: 앱 껍데기 구분('ios-app' | 'android-app' | ''=웹). 있으면 모든 이벤트·오류에 붙인다.
+export function createAnalytics({ config, loadScript, win, shell = '' }) {
   const cfg = config || {};
   let ph = null, sentry = null, done = false;
   const queue = [];
@@ -30,7 +31,7 @@ export function createAnalytics({ config, loadScript, win }) {
             disable_surveys: true,
             persistence: 'localStorage',
           });
-          ph.register({ app: 'formmirror', platform: 'web', ...(cfg.release ? { ver: String(cfg.release).replace(/^formmirror@/, '') } : {}) });
+          ph.register({ app: 'formmirror', platform: 'web', ...(cfg.release ? { ver: String(cfg.release).replace(/^formmirror@/, '') } : {}), ...(shell ? { shell } : {}) });
         }
       } catch (_) { ph = null; }
     }
@@ -38,7 +39,7 @@ export function createAnalytics({ config, loadScript, win }) {
       try {
         await loadScript(SENTRY_FILE);
         sentry = win.Sentry || null;
-        if (sentry) sentry.init({ dsn: cfg.sentryDsn, release: cfg.release, sendDefaultPii: false, tracesSampleRate: 0 });
+        if (sentry) sentry.init({ dsn: cfg.sentryDsn, release: cfg.release, sendDefaultPii: false, tracesSampleRate: 0, ...(shell ? { initialScope: { tags: { shell } } } : {}) });
       } catch (_) { sentry = null; }
     }
     done = true;

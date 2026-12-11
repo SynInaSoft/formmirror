@@ -1,9 +1,13 @@
 // 60fps 방식(B): 카메라 프레임 → WebCodecs H.264 압축 → 링버퍼(조각) → 해독 → 캔버스.
 // 프레임은 기기 밖으로 나가지 않는다. 지원 안 되는 기기는 부르지 않는다(fpsmode.js 판정).
 import { planFeed } from './core/gop.js';
+import { fpsParams } from './core/fpsmode.js';
 
-export const GOP = 30;              // 키프레임 간격(60fps에서 0.5초): 뒤로 한 장 갈 때 최대 30장만 다시 해독
-const BITRATE = 5_000_000;          // 720p60 5Mbps ≈ 65초 40MB(계획 문서)
+// 60 방식 기본값은 fpsParams(60) 한 곳에서 나온다(키프레임 30장=0.5초, 5Mbps ≈ 65초 40MB, 압축 대기 2장, 보관 12장)
+const P60 = fpsParams(60);
+export const H264_DEFAULTS = { gop: P60.gop, bitrate: P60.bitrate, busyQ: P60.busyQ, heldMax: P60.heldMax };
+export const GOP = H264_DEFAULTS.gop;
+const BITRATE = H264_DEFAULTS.bitrate;
 const CODECS = ['avc1.42E028', 'avc1.42E020', 'avc1.4D4028', 'avc1.640028']; // 기본 4.0, 3.2, 메인, 하이
 
 const even = (n) => Math.max(2, n & ~1);
@@ -14,11 +18,12 @@ function cfgSig(c) {
 }
 
 // 이 크기·fps로 압축·해독이 되는지. 되면 { enc, dec } 설정, 아니면 null
-export async function probeH264(width, height, fps = 60) {
+// 60은 인자 없이(지금 코덱 순서·5Mbps 그대로), 120은 { codecs: CODECS_120(레벨 4.2), bitrate } 를 준다
+export async function probeH264(width, height, fps = 60, { codecs = CODECS, bitrate = BITRATE } = {}) {
   if (typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined' || typeof VideoFrame === 'undefined') return null;
   const w = even(width), h = even(height);
-  for (const codec of CODECS) {
-    const enc = { codec, width: w, height: h, bitrate: BITRATE, framerate: fps, latencyMode: 'realtime', avc: { format: 'avc' } };
+  for (const codec of codecs) {
+    const enc = { codec, width: w, height: h, bitrate, framerate: fps, latencyMode: 'realtime', avc: { format: 'avc' } };
     try {
       const e = await VideoEncoder.isConfigSupported(enc);
       if (!e.supported) continue;
@@ -30,7 +35,9 @@ export async function probeH264(width, height, fps = 60) {
 }
 
 // startCapture(JPEG)와 같은 모양. ring 항목 = { t, blob: { size, chunk, key, cfg } }
-export function startH264Capture({ video, ring, pacer, paceClock, config, onFatal }) {
+// gop·busyQ 기본값은 60 방식 그대로. track을 주면(120 방식, MediaStreamTrackProcessor가 있는 브라우저)
+// 화면 박자에 묶인 rVFC 대신 카메라 프레임을 직접 읽는다(60Hz 화면에서도 120장을 다 받기 위함).
+export function startH264Capture({ video, ring, pacer, paceClock, config, onFatal, gop = GOP, busyQ = H264_DEFAULTS.busyQ, track = null }) {
   let running = true;
   let frames = 0;
   let cfg = null, cfgS = '';  // 해독기 설정(출력 메타데이터). 내용이 같으면 같은 객체를 써서 해독기를 다시 만들지 않음
@@ -56,17 +63,17 @@ export function startH264Capture({ video, ring, pacer, paceClock, config, onFata
   enc.configure(config.enc);
   const cw = config.enc.width, ch = config.enc.height;
 
-  function handle(paceT) {
+  function handle(paceT, src) {
     if (!running || enc.state !== 'configured') return;
     const now = performance.now();
-    const busy = enc.encodeQueueSize > 2;
+    const busy = enc.encodeQueueSize > busyQ;
     if (!pacer.shouldCapture(typeof paceT === 'number' ? paceT : now, busy)) return;
     const ts = Math.round(now * 1000); // µs, 링의 t(ms) = ts/1000 로 정확히 맞춤
     let vf = null;
     try {
-      vf = new VideoFrame(video, { timestamp: ts });
+      vf = new VideoFrame(src || video, { timestamp: ts });
       startAt.set(ts, now);
-      enc.encode(vf, { keyFrame: frames % GOP === 0 });
+      enc.encode(vf, { keyFrame: frames % gop === 0 });
       frames++;
     } catch (_) {
       startAt.delete(ts);
@@ -75,16 +82,35 @@ export function startH264Capture({ video, ring, pacer, paceClock, config, onFata
     }
   }
 
-  const cb = (now, md) => {
-    if (!running) return;
-    handle(paceClock ? paceClock.tick(typeof now === 'number' ? now : performance.now(), md && md.mediaTime) : undefined);
-    if (running) video.requestVideoFrameCallback(cb);
-  };
-  video.requestVideoFrameCallback(cb);
+  let reader = null;
+  if (track && typeof MediaStreamTrackProcessor === 'function') {
+    // 카메라 시각(vf.timestamp, µs)으로 박자를 잰다. 링 시각은 rVFC 경로와 같게 받은 때의 performance.now()
+    reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+    (async () => {
+      while (running) {
+        let r;
+        try { r = await reader.read(); } catch (_) { break; }
+        if (r.done) break;
+        const src = r.value;
+        try {
+          const now = performance.now();
+          const mt = typeof src.timestamp === 'number' ? src.timestamp / 1e6 : undefined;
+          handle(paceClock ? paceClock.tick(now, mt) : (mt === undefined ? now : mt * 1000), src);
+        } finally { src.close(); }
+      }
+    })();
+  } else {
+    const cb = (now, md) => {
+      if (!running) return;
+      handle(paceClock ? paceClock.tick(typeof now === 'number' ? now : performance.now(), md && md.mediaTime) : undefined);
+      if (running) video.requestVideoFrameCallback(cb);
+    };
+    video.requestVideoFrameCallback(cb);
+  }
 
   return {
-    mode: 'h264',
-    stop() { running = false; try { enc.close(); } catch (_) {} },
+    mode: reader ? 'h264p' : 'h264',
+    stop() { running = false; if (reader) { try { reader.cancel().catch(() => {}); } catch (_) {} } try { enc.close(); } catch (_) {} },
     setMaxSide() { /* 60 방식은 조각이 작아(65초 약 40MB) 화질을 낮추지 않는다 */ },
     get size() { return { w: cw, h: ch }; },
   };
@@ -103,6 +129,7 @@ export function createH264Display(canvas, { onFatal } = {}) {
   let drawMs = 0, drawN = 0, errors = 0;
   let gen = 0;
   let outT = -Infinity;        // 이번 해독 묶음에서 마지막으로 나온 시각(그 앞 프레임은 이미 닫혔을 수 있음)
+  let maxSkip = GOP * 2, heldMax = H264_DEFAULTS.heldMax; // 60 방식 값. 120은 configure로 바꾼다
 
   function closeHeld(beforeT = Infinity) {
     while (held.length && held[0].t < beforeT) { try { held.shift().vf.close(); } catch (_) {} }
@@ -142,7 +169,7 @@ export function createH264Display(canvas, { onFatal } = {}) {
         if (myGen !== gen || t < drawFromT) { vf.close(); return; }
         if (t > outT) outT = t;
         held.push({ t, vf });
-        if (held.length > 12) { try { held.shift().vf.close(); } catch (_) {} } // GPU 메모리 보호
+        if (held.length > heldMax) { try { held.shift().vf.close(); } catch (_) {} } // GPU 메모리 보호
         present();
       },
       error(e) {
@@ -190,9 +217,9 @@ export function createH264Display(canvas, { onFatal } = {}) {
     if (idx < 0) return;
     // 이미 해독돼 지나간 프레임(뒤로 한 장 등)은 다시 해독해야 한다
     const live = dec && dec.state === 'configured' && frame.t > outT;
-    let plan = planFeed(store, { idx, ahead: opts.ahead || 0, fed: live ? fed : null, maxSkip: GOP * 2 });
+    let plan = planFeed(store, { idx, ahead: opts.ahead || 0, fed: live ? fed : null, maxSkip });
     if (!plan) { present(); return; }
-    if (!plan.reset && store.at(plan.from).blob.cfg !== decCfg) plan = planFeed(store, { idx, ahead: opts.ahead || 0, fed: null, maxSkip: GOP * 2 });
+    if (!plan.reset && store.at(plan.from).blob.cfg !== decCfg) plan = planFeed(store, { idx, ahead: opts.ahead || 0, fed: null, maxSkip });
     if (!plan) return;
     if (plan.reset || !dec || dec.state !== 'configured' || store.at(plan.from).blob.cfg !== decCfg) {
       restart(store.at(plan.from).blob.cfg);
@@ -204,6 +231,10 @@ export function createH264Display(canvas, { onFatal } = {}) {
 
   return {
     show,
+    // 단계(60·120)에 맞춘 키프레임 간격·보관 한도. 둘 다 시각으로는 60과 같은 크기(0.5초·약 0.2초)
+    configure({ gop = GOP, held = H264_DEFAULTS.heldMax } = {}) { maxSkip = gop * 2; heldMax = held; },
+    resetErrors() { errors = 0; },
+    get decodeQueueSize() { return dec ? dec.decodeQueueSize : 0; },
     setSource(s) { store = s; gen++; if (dec) { try { dec.close(); } catch (_) {} dec = null; } fed = null; closeHeld(); },
     get shownT() { return shownT; },
     get drawMs() { return drawMs; },
